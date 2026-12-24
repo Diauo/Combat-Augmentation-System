@@ -1,43 +1,97 @@
+using System;
 using System.Collections.Generic;
 using EFT;
 using CombatAugmentationSystem.Client.Core;
 using CombatAugmentationSystem.Client.Inputs;
 using CombatAugmentationSystem.Client.Skills;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace CombatAugmentationSystem.Client.Visuals;
 
 /// <summary>
-/// 战局内 HUD 覆盖层（sortingOrder 32000 的运行时 Canvas）：
-///   · 扫描目标：头顶红色倒三角 + 距离（极简风格，无边框/血条/名字）
-///   · 技能轮盘：环形扇区 + 高亮 + 选中标记 + 技能名与状态
-///   · 底部技能条：当前选中技能 + 冷却进度（任意技能通用）
-/// 全部程序绘制，无资源包。
+/// 塔科夫风格战术 HUD 覆盖层（原生 UGUI + TextMeshPro + Bender 字体 + 抗锯齿战术精灵）：
+///  1. 底部 3 槽战术模块坞（模仿塔科夫快捷槽美学：图标、选中沙金边框与 [V] 键帽、实时护盾耐久/冷却/水分加速条）；
+///  2. 塔科夫战术轮盘（按住技能键平滑展开：3 扇区 120° 磨砂暗灰环、悬停高亮、中心资源遥测 ⚡/💧 与模块说明）；
+///  3. 战术扫描框与世界目标标牌（随 FOV 角度锁定的四角光学括号、锁定环形进度、阵营倒三角 + 距离 + [OCC] 遮挡标识）。
 /// 显示门控：仅在【战局内 + 活着 + 可操作】时显示。
 /// </summary>
-public sealed class OverlayService : System.IDisposable
+public sealed class OverlayService : IDisposable
 {
-    private const float WheelInnerRadius = 88f;
-    private const float WheelOuterRadius = 168f;
-    private const float LabelEdgeMarginX = 70f;
-
-    private static readonly Color MarkerRed = new(1f, 0.25f, 0.25f, 0.95f);
+    private const int MaxMarkerPool = 24;
+    private const float WheelRadius = 154f;
 
     private readonly RaidManager _raid;
 
+    private TarkovHudAssets? _assets;
     private Canvas? _canvas;
     private RectTransform? _canvasRect;
-    private SkillHudGraphic? _graphic;
-    private Font? _font;
+    private RectTransform? _hudScaleRoot;
     private Camera? _cam;
     private bool? _hudShown;
     private bool _updateErrorLogged;
 
-    private readonly List<Text> _labels = new();
-    private readonly List<string> _pendingTexts = new();
-    private readonly List<Vector2> _pendingPositions = new();
-    private readonly List<Color> _pendingColors = new();
+    // ── 1. 底部 3 槽战术模块坞 ───────────────────────────────
+    private RectTransform? _dockRoot;
+    private TextMeshProUGUI? _dockHeaderLeft;
+    private TextMeshProUGUI? _dockHeaderRight;
+    private readonly SlotCard[] _slotCards = new SlotCard[3];
+
+    private sealed class SlotCard
+    {
+        public RectTransform Root = null!;
+        public Image Background = null!;
+        public Image Border = null!;
+        public Image Icon = null!;
+        public GameObject KeycapObj = null!;
+        public Image KeycapBorder = null!;
+        public TextMeshProUGUI KeycapText = null!;
+        public TextMeshProUGUI NameLabel = null!;
+        public TextMeshProUGUI StatusLabel = null!;
+        public Image BarTrack = null!;
+        public Image BarFill = null!;
+    }
+
+    // ── 2. 塔科夫战术轮盘 ────────────────────────────────────
+    private GameObject? _wheelRootObj;
+    private RectTransform? _wheelRoot;
+    private CanvasGroup? _wheelGroup;
+    private readonly WheelSectorView[] _wheelSectors = new WheelSectorView[3];
+    private TextMeshProUGUI? _hubTitle;
+    private TextMeshProUGUI? _hubDesc;
+    private TextMeshProUGUI? _hubHint;
+    private TextMeshProUGUI? _hubTelemetry;
+
+    private sealed class WheelSectorView
+    {
+        public Image SectorBg = null!;
+        public Image OuterArc = null!;
+        public Image Icon = null!;
+        public TextMeshProUGUI Title = null!;
+        public TextMeshProUGUI Status = null!;
+    }
+
+    // ── 3. 战术扫描框与世界目标标牌 ──────────────────────
+    private GameObject? _scanBoxRoot;
+    private RectTransform? _scanBoxRect;
+    private TextMeshProUGUI? _scanBoxTagLeft;
+    private TextMeshProUGUI? _scanBoxTagRight;
+    private RectTransform? _markersRoot;
+    private readonly List<TargetMarkerView> _markerPool = new();
+    private readonly List<TextMeshProUGUI> _allLabels = new();
+    private TMP_FontAsset? _appliedFont;
+
+    private sealed class TargetMarkerView
+    {
+        public GameObject RootObj = null!;
+        public RectTransform Root = null!;
+        public Image Chevron = null!;
+        public Image ProgressBg = null!;
+        public Image ProgressRing = null!;
+        public TextMeshProUGUI DistLabel = null!;
+        public TextMeshProUGUI SubLabel = null!;
+    }
 
     public OverlayService(RaidManager raid)
     {
@@ -62,23 +116,16 @@ public sealed class OverlayService : System.IDisposable
 
         try
         {
-            var scan = _raid.Scan;
-            var wheel = _raid.Wheel;
-            _cam = ResolveCamera();
+            _assets!.EnsureLanguageFont();
+            SyncLabelFontsIfNeeded();
+            ApplyHudScale();
+            _cam = CameraResolver.Resolve();
 
-            _graphic!.Clear();
-            _pendingTexts.Clear();
-            _pendingPositions.Clear();
-            _pendingColors.Clear();
-
-            DrawMarkers(scan);
-            DrawWheel(wheel);
-            DrawSkillStrip(wheel);
-
-            _graphic.Apply();
-            FlushLabels();
+            UpdateDock();
+            UpdateWheel();
+            UpdateScanOverlay();
         }
-        catch (System.Exception ex)
+        catch (Exception ex)
         {
             if (!_updateErrorLogged)
             {
@@ -94,7 +141,6 @@ public sealed class OverlayService : System.IDisposable
     {
         reason = "in-raid";
 
-        // ① 战局操作者：加载界面 / 主菜单没有 GamePlayerOwner
         Player? owner;
         try
         {
@@ -105,13 +151,12 @@ public sealed class OverlayService : System.IDisposable
             owner = null;
         }
 
-        if (owner == null || owner != _raid.MainPlayer)
+        if (owner == null || !Il2CppCompat.Same(owner, _raid.MainPlayer))
         {
             reason = "not-operable";
             return false;
         }
 
-        // ② 活着
         bool alive;
         try
         {
@@ -128,7 +173,6 @@ public sealed class OverlayService : System.IDisposable
             return false;
         }
 
-        // ③ 可操作：轮盘打开（我们自己接管鼠标）或游戏处于锁鼠标操作态
         if (_raid.Wheel.IsOpen)
         {
             reason = "wheel";
@@ -144,70 +188,315 @@ public sealed class OverlayService : System.IDisposable
         return true;
     }
 
-    // ── 目标标记：扫描框 + 倒三角 + 扫描进度环 ─────────────
-
-    private void DrawMarkers(ScanSkill scan)
+    private void ApplyHudScale()
     {
-        if (!scan.IsActive || _cam == null || _canvasRect == null)
+        float scale = Mathf.Clamp(RzConfig.HudScale.Value, 0.75f, 1.4f);
+        if (_dockRoot != null)
+            _dockRoot.localScale = new Vector3(scale, scale, 1f);
+        if (_wheelRoot != null && !_raid.Wheel.IsOpen)
+            _wheelRoot.localScale = new Vector3(scale, scale, 1f);
+    }
+
+    // ── 1. 底部 3 槽战术模块坞更新 ───────────────────────────
+
+    private void UpdateDock()
+    {
+        var wheel = _raid.Wheel;
+        var skills = wheel.Skills;
+        if (skills.Count == 0 || _dockRoot == null)
             return;
 
-        DrawScanBox(scan, _cam);
+        ReadResources(out float energy, out float hydration, out bool hasRes);
+        bool lowEnergy = hasRes && RzConfig.EnergyCostEnabled.Value && energy <= RzConfig.EnergyLockout.Value;
+        bool anyBurning = false;
+        bool anyDehydrated = false;
 
-        var targets = scan.Targets;
-        if (targets.Count == 0)
-            return;
+        string keyText = FormatKeyShort(RzConfig.SkillKey.Value);
+        float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 6.5f);
 
-        var canvas = _canvasRect.rect;
-
-        for (int i = 0; i < targets.Count; i++)
+        for (int i = 0; i < _slotCards.Length && i < skills.Count; i++)
         {
-            var target = targets[i];
-            if (target.Player == null || !target.IsAlive)
-                continue;
+            var skill = skills[i];
+            var card = _slotCards[i];
+            bool selected = wheel.SelectedIndex == i;
 
-            if (!TryGetHeadScreen(target, _cam, canvas, out var headPoint, out float distance))
-                continue;
+            if (skill.IsBurning)
+                anyBurning = true;
+            if (skill.IsDehydratedCooldown)
+                anyDehydrated = true;
 
-            if (target.Marked)
+            card.KeycapObj.SetActive(selected);
+            if (selected)
+                SetText(card.KeycapText, keyText);
+
+            SetText(card.NameLabel, skill.DisplayName);
+
+            Color bgCol;
+            Color borderCol;
+            Color iconCol;
+            Color statusCol;
+            Color barCol;
+            float fillAmount;
+            string statusStr;
+
+            if (lowEnergy)
             {
-                // 已标记：红色倒三角 + 距离（尖朝下，悬于头顶上方）
-                const float halfWidth = 7f;
-                const float topOffset = 5f;
-                const float tipOffset = -6f;
-                _graphic!.AddTriangle(
-                    new Vector2(headPoint.x - halfWidth, headPoint.y + topOffset),
-                    new Vector2(headPoint.x + halfWidth, headPoint.y + topOffset),
-                    new Vector2(headPoint.x, headPoint.y + tipOffset),
-                    MarkerRed);
+                bgCol = TarkovHudAssets.PanelBg;
+                borderCol = selected ? TarkovHudAssets.AlertRed : TarkovHudAssets.BorderMuted;
+                iconCol = new Color(0.55f, 0.30f, 0.28f, 0.85f);
+                statusCol = TarkovHudAssets.AlertRed;
+                barCol = TarkovHudAssets.AlertRed;
+                fillAmount = 1f;
+                statusStr = Loc.T("低能锁定", "LOCKED");
+            }
+            else if (skill.IsActive)
+            {
+                bgCol = TarkovHudAssets.PanelBgActive;
+                borderCol = selected ? TarkovHudAssets.ActiveTeal : new Color(0.30f, 0.62f, 0.68f, 0.90f);
+                iconCol = TarkovHudAssets.ActiveTeal;
+                statusCol = TarkovHudAssets.ActiveTeal;
 
-                if (RzConfig.ScanShowDistance.Value)
+                if (skill == _raid.Shield)
                 {
-                    _pendingTexts.Add($"{distance:0}m");
-                    _pendingPositions.Add(new Vector2(headPoint.x, headPoint.y + 18f));
-                    _pendingColors.Add(new Color(0.96f, 0.96f, 0.96f, 0.95f));
+                    float ratio = _raid.Shield.DurabilityRatio;
+                    fillAmount = ratio;
+                    barCol = ratio > 0.5f
+                        ? TarkovHudAssets.ActiveTeal
+                        : ratio > 0.25f ? TarkovHudAssets.CooldownAmber : TarkovHudAssets.AlertRed;
+                    statusCol = barCol;
+                    statusStr = $"{Mathf.CeilToInt(ratio * 100f)}%";
+                }
+                else if (skill == _raid.Scan)
+                {
+                    fillAmount = 1f;
+                    barCol = new Color(TarkovHudAssets.ActiveTeal.r, TarkovHudAssets.ActiveTeal.g, TarkovHudAssets.ActiveTeal.b, 0.65f + 0.35f * pulse);
+                    int marked = _raid.Scan.MarkedCount;
+                    statusStr = marked > 0 ? $"{Loc.T("标记", "TGT")} {marked}" : Loc.T("扫描中", "SCAN");
+                }
+                else
+                {
+                    fillAmount = 1f;
+                    barCol = new Color(TarkovHudAssets.CooldownAmber.r, TarkovHudAssets.CooldownAmber.g, TarkovHudAssets.CooldownAmber.b, 0.72f + 0.28f * pulse);
+                    iconCol = TarkovHudAssets.CooldownAmber;
+                    statusCol = TarkovHudAssets.CooldownAmber;
+                    statusStr = Loc.T("超频中", "ACTIVE");
                 }
             }
-            else if (target.Progress > 0.001f)
+            else if (skill.CooldownRemaining > 0f)
             {
-                // 扫描中：头顶下方的进度环
-                var ringCenter = new Vector2(headPoint.x, headPoint.y - 14f);
-                float ratio = Mathf.Clamp01(target.Progress / Mathf.Max(0.01f, target.Required));
+                bgCol = TarkovHudAssets.PanelBg;
+                float cdTotal = Mathf.Max(0.01f, skill.CooldownTotal);
+                fillAmount = 1f - Mathf.Clamp01(skill.CooldownRemaining / cdTotal);
 
-                _graphic!.AddSectorAt(ringCenter, 0f, 360f, 7f, 9.5f, new Color(0.08f, 0.16f, 0.22f, 0.55f));
-                if (ratio > 0.01f)
+                if (skill.IsBurning)
                 {
-                    _graphic.AddSectorAt(ringCenter, 90f, 90f + 360f * ratio, 7f, 9.5f,
-                        new Color(0.25f, 0.9f, 1f, 0.9f));
+                    borderCol = Color.Lerp(TarkovHudAssets.CoolantBlue, Color.white, pulse * 0.35f);
+                    iconCol = TarkovHudAssets.CoolantBlue;
+                    statusCol = TarkovHudAssets.CoolantBlue;
+                    barCol = TarkovHudAssets.CoolantBlue;
+                    statusStr = $"{skill.CooldownRemaining:0}s ×{RzConfig.BoostSpeedMult.Value:0.#}";
+                }
+                else if (skill.IsDehydratedCooldown)
+                {
+                    borderCol = selected ? TarkovHudAssets.AlertRed : TarkovHudAssets.BorderSubtle;
+                    iconCol = TarkovHudAssets.Muted;
+                    statusCol = TarkovHudAssets.AlertRed;
+                    barCol = TarkovHudAssets.AlertRed;
+                    statusStr = $"{skill.CooldownRemaining:0}s ×0.5";
+                }
+                else
+                {
+                    borderCol = selected ? TarkovHudAssets.BorderTan : TarkovHudAssets.BorderSubtle;
+                    iconCol = TarkovHudAssets.Muted;
+                    statusCol = TarkovHudAssets.CooldownAmber;
+                    barCol = TarkovHudAssets.CooldownAmber;
+                    statusStr = $"{skill.CooldownRemaining:0}s";
                 }
             }
+            else
+            {
+                bgCol = selected ? TarkovHudAssets.PanelBgHover : TarkovHudAssets.PanelBg;
+                borderCol = selected ? TarkovHudAssets.BorderTan : TarkovHudAssets.BorderSubtle;
+                iconCol = selected ? TarkovHudAssets.Ink : TarkovHudAssets.Muted;
+                statusCol = selected ? TarkovHudAssets.ReadyGreen : TarkovHudAssets.Muted;
+                barCol = selected ? TarkovHudAssets.ReadyGreen : TarkovHudAssets.BorderSubtle;
+                fillAmount = 1f;
+                statusStr = Loc.T("就绪", "READY");
+            }
+
+            card.Background.color = bgCol;
+            card.Border.color = borderCol;
+            card.Icon.color = iconCol;
+            card.NameLabel.color = selected || skill.IsActive ? TarkovHudAssets.Ink : TarkovHudAssets.Muted;
+            card.StatusLabel.color = statusCol;
+            card.BarFill.color = barCol;
+            card.BarFill.fillAmount = fillAmount;
+            card.KeycapBorder.color = borderCol;
+            card.KeycapText.color = TarkovHudAssets.Ink;
+            SetText(card.StatusLabel, statusStr);
+        }
+
+        // 顶部单行战术遥测标题栏
+        SetText(_dockHeaderLeft!, "T-800 // AUG");
+
+        string rightText;
+        Color rightColor;
+        if (lowEnergy)
+        {
+            rightText = Loc.T("能量过低 — 系统封锁", "LOW ENERGY LOCKOUT");
+            rightColor = TarkovHudAssets.AlertRed;
+        }
+        else if (anyBurning)
+        {
+            rightText = Loc.T($"水冷加速 ×{RzConfig.BoostSpeedMult.Value:0.#}", $"COOLANT BOOST ×{RzConfig.BoostSpeedMult.Value:0.#}");
+            rightColor = TarkovHudAssets.CoolantBlue;
+        }
+        else if (_raid.Shield.IsActive)
+        {
+            rightText = $"{Loc.T("护盾耐久", "SHIELD")} {_raid.Shield.DurabilityLeft:0}/{_raid.Shield.DurabilityMax:0}";
+            rightColor = _raid.Shield.DurabilityRatio < 0.30f ? TarkovHudAssets.AlertRed : TarkovHudAssets.ActiveTeal;
+        }
+        else if (anyDehydrated)
+        {
+            rightText = Loc.T("缺水降频 ×0.5", "DEHYDRATED ×0.5");
+            rightColor = TarkovHudAssets.CooldownAmber;
+        }
+        else
+        {
+            rightText = Loc.T($"[{keyText}] 激活 / 长按切换", $"[{keyText}] CAST / HOLD WHEEL");
+            rightColor = TarkovHudAssets.Muted;
+        }
+
+        _dockHeaderRight!.color = rightColor;
+        SetText(_dockHeaderRight, rightText);
+    }
+
+    // ── 2. 塔科夫战术轮盘更新 ────────────────────────────────
+
+    private void UpdateWheel()
+    {
+        var wheel = _raid.Wheel;
+        if (_wheelRootObj == null || _wheelGroup == null || _wheelRoot == null)
+            return;
+
+        if (!wheel.IsOpen)
+        {
+            if (_wheelRootObj.activeSelf)
+                _wheelRootObj.SetActive(false);
+            return;
+        }
+
+        if (!_wheelRootObj.activeSelf)
+            _wheelRootObj.SetActive(true);
+
+        // 平滑 90ms 展开动效
+        float openT = Mathf.Clamp01(wheel.OpenElapsed / 0.09f);
+        float ease = 1f - (1f - openT) * (1f - openT);
+        float hudScale = Mathf.Clamp(RzConfig.HudScale.Value, 0.75f, 1.4f);
+        _wheelGroup.alpha = ease;
+        _wheelRoot.localScale = Vector3.one * (hudScale * Mathf.Lerp(0.90f, 1f, ease));
+
+        var skills = wheel.Skills;
+        for (int i = 0; i < _wheelSectors.Length && i < skills.Count; i++)
+        {
+            var skill = skills[i];
+            var view = _wheelSectors[i];
+            bool hot = wheel.HighlightedIndex == i;
+            bool selected = wheel.SelectedIndex == i;
+
+            Color sectorCol = hot
+                ? new Color32(48, 54, 46, 240)
+                : skill.IsActive
+                    ? TarkovHudAssets.PanelBgActive
+                    : TarkovHudAssets.PanelBgDeep;
+
+            view.SectorBg.color = sectorCol;
+
+            if (hot)
+            {
+                view.OuterArc.enabled = true;
+                view.OuterArc.color = TarkovHudAssets.BorderTan;
+            }
+            else if (selected)
+            {
+                view.OuterArc.enabled = true;
+                view.OuterArc.color = new Color(TarkovHudAssets.BorderTan.r, TarkovHudAssets.BorderTan.g, TarkovHudAssets.BorderTan.b, 0.55f);
+            }
+            else if (skill.IsActive)
+            {
+                view.OuterArc.enabled = true;
+                view.OuterArc.color = TarkovHudAssets.ActiveTeal;
+            }
+            else
+            {
+                view.OuterArc.enabled = false;
+            }
+
+            view.Icon.color = hot ? TarkovHudAssets.BorderTan
+                : skill.IsActive ? TarkovHudAssets.ActiveTeal
+                : skill.Ready ? TarkovHudAssets.Ink : TarkovHudAssets.Muted;
+
+            view.Title.color = hot || selected ? TarkovHudAssets.Ink : TarkovHudAssets.Muted;
+            view.Status.color = skill.IsActive ? TarkovHudAssets.ActiveTeal
+                : skill.CooldownRemaining > 0f ? (skill.IsBurning ? TarkovHudAssets.CoolantBlue : TarkovHudAssets.CooldownAmber)
+                : TarkovHudAssets.ReadyGreen;
+
+            SetText(view.Title, skill.DisplayName);
+            SetText(view.Status, skill.StatusText);
+        }
+
+        // 中心战术轮毂信息
+        int focusIdx = wheel.HighlightedIndex >= 0 ? wheel.HighlightedIndex : wheel.SelectedIndex;
+        if (focusIdx >= 0 && focusIdx < skills.Count)
+        {
+            var focused = skills[focusIdx];
+            SetText(_hubTitle!, $"{focused.Code} // {focused.DisplayName}");
+            SetText(_hubDesc!, focused.Description);
+        }
+
+        SetText(_hubHint!, wheel.HighlightedIndex >= 0
+            ? Loc.T("松开或左键确认选择", "RELEASE / LMB TO SELECT")
+            : Loc.T("移动准星选择模块", "MOVE TO SELECT MODULE"));
+
+        ReadResources(out float energy, out float hydration, out bool hasRes);
+        if (hasRes)
+        {
+            SetText(_hubTelemetry!, $"{Loc.T("能量", "ENG")} {energy:0}   |   {Loc.T("水分", "HYD")} {hydration:0}");
+            _hubTelemetry!.color = energy <= RzConfig.EnergyLockout.Value
+                ? TarkovHudAssets.AlertRed
+                : hydration <= RzConfig.WaterThreshold.Value
+                    ? TarkovHudAssets.CooldownAmber
+                    : TarkovHudAssets.Muted;
+        }
+        else
+        {
+            SetText(_hubTelemetry!, string.Empty);
         }
     }
 
-    // ── 扫描框（角度域 → 按当前 FOV 还原屏幕尺寸：开镜时框会自动变大） ──
+    // ── 3. 战术扫描框与敌方标牌更新 ──────────────────────
 
-    private void DrawScanBox(ScanSkill scan, Camera cam)
+    private void UpdateScanOverlay()
     {
-        if (_canvasRect == null)
+        var scan = _raid.Scan;
+        bool active = scan.IsActive && _cam != null && _canvasRect != null;
+
+        if (_scanBoxRoot != null && _scanBoxRoot.activeSelf != active)
+            _scanBoxRoot.SetActive(active);
+
+        if (!active)
+        {
+            HideAllMarkers();
+            return;
+        }
+
+        UpdateScanBoxRect(scan, _cam!);
+        UpdateTargetMarkers(scan, _cam!);
+    }
+
+    private void UpdateScanBoxRect(ScanSkill scan, Camera cam)
+    {
+        if (_scanBoxRect == null || _canvasRect == null)
             return;
 
         float fovTan = Mathf.Tan(Mathf.Clamp(cam.fieldOfView, 5f, 140f) * 0.5f * Mathf.Deg2Rad);
@@ -217,343 +506,679 @@ public sealed class OverlayService : System.IDisposable
         var canvas = _canvasRect.rect;
         float halfH = canvas.height * 0.5f * scan.BoxTanHalfY / fovTan;
         float halfW = canvas.height * 0.5f * scan.BoxTanHalfX / fovTan;
-        var rect = new Rect(-halfW, -halfH, halfW * 2f, halfH * 2f);
+        _scanBoxRect.sizeDelta = new Vector2(
+            Mathf.Clamp(halfW * 2f, 80f, canvas.width * 0.96f),
+            Mathf.Clamp(halfH * 2f, 60f, canvas.height * 0.96f));
 
-        _graphic!.AddBox(rect, new Color(0.25f, 0.9f, 1f, 0.30f), 1.5f);
-
-        // 四角亮角标
-        const float len = 16f;
-        const float thick = 2.5f;
-        var bright = new Color(0.4f, 1f, 1f, 0.8f);
-
-        _graphic.AddQuad(new Rect(rect.xMin, rect.yMax - len, thick, len), bright);
-        _graphic.AddQuad(new Rect(rect.xMin, rect.yMax - thick, len, thick), bright);
-        _graphic.AddQuad(new Rect(rect.xMax - thick, rect.yMax - len, thick, len), bright);
-        _graphic.AddQuad(new Rect(rect.xMax - len, rect.yMax - thick, len, thick), bright);
-        _graphic.AddQuad(new Rect(rect.xMin, rect.yMin, thick, len), bright);
-        _graphic.AddQuad(new Rect(rect.xMin, rect.yMin, len, thick), bright);
-        _graphic.AddQuad(new Rect(rect.xMax - thick, rect.yMin, thick, len), bright);
-        _graphic.AddQuad(new Rect(rect.xMax - len, rect.yMin, len, thick), bright);
+        SetText(_scanBoxTagLeft!, Loc.T("T-800 战术扫描仪", "T-800 TACTICAL SCANNER"));
+        int marked = scan.MarkedCount;
+        int scanning = scan.ScanningCount;
+        SetText(_scanBoxTagRight!, Loc.T($"已锁定 {marked}  |  成像中 {scanning}", $"LOCKED {marked}  |  TRACK {scanning}"));
     }
 
-    private bool TryGetHeadScreen(
-        ScannedTarget target,
-        Camera cam,
-        Rect canvas,
-        out Vector2 screenPos,
-        out float distance)
-    {
-        screenPos = default;
-        distance = 0f;
-
-        Vector3 head;
-        try
-        {
-            var player = target.Player;
-            var bones = player.PlayerBones;
-            head = bones != null
-                ? bones.Head.position + Vector3.up * 0.35f
-                : player.Transform.position + Vector3.up * 1.95f;
-        }
-        catch
-        {
-            return false;
-        }
-
-        distance = Vector3.Distance(cam.transform.position, head);
-
-        return WorldToCanvas(cam, canvas, head, out screenPos);
-    }
-
-    private static bool WorldToCanvas(Camera cam, Rect canvas, Vector3 world, out Vector2 local)
-    {
-        local = default;
-
-        var cameraSpace = cam.transform.InverseTransformPoint(world);
-        if (cameraSpace.z <= Mathf.Max(0.01f, cam.nearClipPlane + 0.01f))
-            return false;
-
-        var viewport = cam.WorldToViewportPoint(world);
-        if (float.IsNaN(viewport.x) || float.IsInfinity(viewport.x) ||
-            float.IsNaN(viewport.y) || float.IsInfinity(viewport.y))
-            return false;
-
-        local = new Vector2(
-            canvas.xMin + viewport.x * canvas.width,
-            canvas.yMin + viewport.y * canvas.height);
-        return true;
-    }
-
-    // ── 技能轮盘（仅选择，不触发） ──────────────────────────
-
-    private void DrawWheel(WheelInputController wheel)
-    {
-        if (!wheel.IsOpen)
-            return;
-
-        var skills = wheel.Skills;
-        int count = skills.Count;
-        if (count == 0)
-            return;
-
-        float sector = 360f / count;
-        for (int i = 0; i < count; i++)
-        {
-            float start = 90f - i * sector;
-            float end = 90f - (i + 1) * sector;
-            bool hot = wheel.HighlightedIndex == i;
-            bool selected = wheel.SelectedIndex == i;
-
-            var fill = hot
-                ? new Color(0.12f, 0.75f, 0.95f, 0.45f)
-                : new Color(0.07f, 0.09f, 0.13f, 0.66f);
-            _graphic!.AddSector(start, end, WheelInnerRadius, WheelOuterRadius, fill);
-
-            if (selected)
-            {
-                _graphic.AddSector(
-                    start, end,
-                    WheelOuterRadius + 3f, WheelOuterRadius + 7f,
-                    new Color(0.15f, 0.9f, 1f, 0.85f));
-            }
-
-            float mid = (start + end) * 0.5f;
-            float rad = mid * Mathf.Deg2Rad;
-            var direction = new Vector2(Mathf.Cos(rad), Mathf.Sin(rad));
-            var position = direction * ((WheelInnerRadius + WheelOuterRadius) * 0.5f);
-
-            _pendingTexts.Add(
-                $"{(selected ? "● " : string.Empty)}{skills[i].DisplayName}\n{skills[i].StatusText}");
-            _pendingPositions.Add(position);
-            _pendingColors.Add(hot ? Color.white : new Color(0.85f, 0.88f, 0.92f, 0.85f));
-        }
-
-        _graphic!.AddCircle(Vector2.zero, WheelInnerRadius - 6f, new Color(0.05f, 0.06f, 0.08f, 0.88f));
-        _pendingTexts.Add(wheel.HighlightedIndex >= 0
-            ? Loc.T("松开或点击 = 选择", "Release or click to select")
-            : Loc.T("移动鼠标选择", "Move to select"));
-        _pendingPositions.Add(Vector2.zero);
-        _pendingColors.Add(new Color(0.9f, 0.93f, 1f, 0.9f));
-    }
-
-    // ── 底部技能条（任意选中技能通用） ──────────────────────
-
-    private void DrawSkillStrip(WheelInputController wheel)
+    private void UpdateTargetMarkers(ScanSkill scan, Camera cam)
     {
         if (_canvasRect == null)
             return;
 
+        var targets = scan.Targets;
         var canvas = _canvasRect.rect;
-        const float chipWidth = 260f;
-        const float chipHeight = 26f;
-        float centerX = 0f;
-        float centerY = canvas.yMin + 46f;
+        var projection = new ScanProjection(cam, RzConfig.OutlineWidthPx.Value);
+        int used = 0;
 
-        var background = new Rect(
-            centerX - chipWidth * 0.5f,
-            centerY - chipHeight * 0.5f,
-            chipWidth,
-            chipHeight);
-        _graphic!.AddQuad(background, new Color(0.04f, 0.05f, 0.07f, 0.55f));
-
-        var selected = wheel.SelectedSkill;
-        bool burning = selected != null && selected.IsBurning;
-
-        float progress;
-        Color fillColor;
-        if (selected != null && selected.IsActive)
+        for (int i = 0; i < targets.Count && used < MaxMarkerPool; i++)
         {
-            progress = 1f;
-            fillColor = new Color(0.1f, 0.8f, 1f, 0.5f);
-        }
-        else if (selected != null && selected.CooldownRemaining > 0f)
-        {
-            progress = 1f - Mathf.Clamp01(
-                selected.CooldownRemaining / Mathf.Max(0.01f, selected.CooldownTotal));
-            fillColor = new Color(0.95f, 0.6f, 0.12f, 0.5f);
-        }
-        else
-        {
-            progress = 1f;
-            fillColor = new Color(0.15f, 0.9f, 0.4f, 0.35f);
-        }
-
-        if (burning)
-        {
-            float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 6f);
-            fillColor = new Color(0.2f, 0.85f, 1f, 0.35f + 0.3f * pulse);
-            _graphic.AddBox(background, new Color(0.25f, 0.9f, 1f, 0.45f + 0.45f * pulse), 1.5f);
-        }
-
-        _graphic.AddQuad(
-            new Rect(
-                background.xMin + 1f,
-                background.yMin + 1f,
-                Mathf.Max(0f, (background.width - 2f) * progress),
-                background.height - 2f),
-            fillColor);
-
-        string name = selected != null ? selected.DisplayName : "—";
-        string label = $"[{RzConfig.SkillKey.Value}] {name}";
-        if (selected != null && !selected.Ready)
-            label += $" | {selected.StatusText}";
-        _pendingTexts.Add(label);
-        _pendingPositions.Add(new Vector2(centerX, centerY));
-        _pendingColors.Add(burning ? new Color(0.6f, 0.95f, 1f) : new Color(0.92f, 0.95f, 1f));
-    }
-
-    // ── 标签池 ──────────────────────────────────────────────
-
-    private void FlushLabels()
-    {
-        if (_font == null)
-            _font = LoadFont();
-
-        while (_labels.Count < _pendingTexts.Count)
-            _labels.Add(CreateLabel());
-
-        for (int i = 0; i < _labels.Count; i++)
-        {
-            var label = _labels[i];
-            bool used = i < _pendingTexts.Count;
-
-            if (label.gameObject.activeSelf != used)
-                label.gameObject.SetActive(used);
-            if (!used)
+            var t = targets[i];
+            if (Il2CppCompat.IsNull(t.Player) || !t.IsAlive)
                 continue;
 
-            if (label.text != _pendingTexts[i])
-                label.text = _pendingTexts[i];
-            label.color = _pendingColors[i];
+            bool showMarked = t.Marked;
+            bool showProgress = !t.Marked && t.Progress > 0.001f;
+            if (!showMarked && !showProgress)
+                continue;
 
-            if (label.font != _font)
-                label.font = _font;
+            if (!TryGetHeadCanvasPos(t, cam, canvas, projection, out var pos, out float dist))
+                continue;
 
-            var rect = (RectTransform)label.transform;
-            var position = _pendingPositions[i];
-            if (_canvasRect != null)
+            var marker = GetOrCreateMarker(used++);
+            if (!marker.RootObj.activeSelf)
+                marker.RootObj.SetActive(true);
+
+            pos.x = Mathf.Clamp(pos.x, canvas.xMin + 46f, canvas.xMax - 46f);
+            // Do not push the chevron down over a head close to the top of the screen.
+            pos.y = showMarked ? Mathf.Max(pos.y, canvas.yMin + 24f)
+                               : Mathf.Clamp(pos.y, canvas.yMin + 24f, canvas.yMax - 32f);
+            marker.Root.anchoredPosition = pos;
+
+            Color factionCol = GetFactionColor(t.Kind);
+
+            if (showMarked)
             {
-                var bounds = _canvasRect.rect;
-                position.x = Mathf.Clamp(position.x, bounds.xMin + LabelEdgeMarginX, bounds.xMax - LabelEdgeMarginX);
-                position.y = Mathf.Clamp(position.y, bounds.yMin + 14f, bounds.yMax - 14f);
-            }
+                marker.Chevron.enabled = true;
+                marker.Chevron.color = t.Occluded
+                    ? new Color(factionCol.r, factionCol.g, factionCol.b, 0.78f)
+                    : factionCol;
+                marker.ProgressBg.enabled = false;
+                marker.ProgressRing.enabled = false;
 
-            rect.anchoredPosition = position;
+                if (RzConfig.ScanShowDistance.Value)
+                {
+                    marker.DistLabel.enabled = true;
+                    marker.DistLabel.color = TarkovHudAssets.Ink;
+                    SetText(marker.DistLabel, $"{dist:0}m");
+                }
+                else
+                {
+                    marker.DistLabel.enabled = false;
+                }
+
+                if (t.Occluded)
+                {
+                    marker.SubLabel.enabled = true;
+                    marker.SubLabel.color = new Color(factionCol.r, factionCol.g, factionCol.b, 0.85f);
+                    SetText(marker.SubLabel, Loc.T("遮挡", "OCC"));
+                }
+                else
+                {
+                    marker.SubLabel.enabled = false;
+                }
+            }
+            else
+            {
+                // 扫描成像中：抗锯齿 360° 环形进度条（通畅=光学青，遮挡=战术琥珀）
+                float ratio = Mathf.Clamp01(t.Progress / Mathf.Max(0.01f, t.Required));
+                Color ringCol = t.Occluded ? TarkovHudAssets.CooldownAmber : TarkovHudAssets.ActiveTeal;
+
+                marker.Chevron.enabled = false;
+                marker.ProgressBg.enabled = true;
+                marker.ProgressRing.enabled = true;
+                marker.ProgressRing.color = ringCol;
+                marker.ProgressRing.fillAmount = ratio;
+
+                marker.DistLabel.enabled = true;
+                marker.DistLabel.color = ringCol;
+                SetText(marker.DistLabel, $"{Mathf.RoundToInt(ratio * 100f)}%");
+
+                marker.SubLabel.enabled = t.Occluded;
+                if (t.Occluded)
+                {
+                    marker.SubLabel.color = TarkovHudAssets.CooldownAmber;
+                    SetText(marker.SubLabel, Loc.T("遮挡", "OCC"));
+                }
+            }
+        }
+
+        for (int i = used; i < _markerPool.Count; i++)
+        {
+            if (_markerPool[i].RootObj.activeSelf)
+                _markerPool[i].RootObj.SetActive(false);
         }
     }
 
-    private Text CreateLabel()
+    private void HideAllMarkers()
     {
-        var go = new GameObject("CombatAugmentationSystem Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text), typeof(Outline));
-        go.transform.SetParent(_canvasRect, false);
-
-        var label = go.GetComponent<Text>();
-        label.font = _font;
-        label.fontSize = 13;
-        label.alignment = TextAnchor.MiddleCenter;
-        label.horizontalOverflow = HorizontalWrapMode.Overflow;
-        label.verticalOverflow = VerticalWrapMode.Overflow;
-        label.raycastTarget = false;
-
-        var outline = go.GetComponent<Outline>();
-        outline.effectColor = new Color(0f, 0f, 0f, 0.95f);
-        outline.effectDistance = new Vector2(1f, -1f);
-
-        var rect = (RectTransform)go.transform;
-        rect.anchorMin = new Vector2(0.5f, 0.5f);
-        rect.anchorMax = new Vector2(0.5f, 0.5f);
-        rect.pivot = new Vector2(0.5f, 0.5f);
-        rect.sizeDelta = new Vector2(380f, 56f);
-        return label;
+        for (int i = 0; i < _markerPool.Count; i++)
+        {
+            if (_markerPool[i].RootObj.activeSelf)
+                _markerPool[i].RootObj.SetActive(false);
+        }
     }
 
-    // ── 基建 ────────────────────────────────────────────────
-
-    private bool Ensure()
+    private static Color GetFactionColor(TargetKind kind) => kind switch
     {
-        if (_canvas != null && _graphic != null)
-            return true;
+        TargetKind.Pmc => RzConfig.PmcChamColor.Value,
+        TargetKind.Boss => RzConfig.BossChamColor.Value,
+        _ => RzConfig.ScavChamColor.Value,
+    };
 
-        // 上一场战局遗留：场景卸载会销毁 canvas 及其全部子物体，池里的 Text 全成了
-        // 已销毁对象（访问即 MissingReferenceException → 标签/轮盘文字整体不渲染，
-        // 只剩空轮盘）。重建时清空池 + 重置显示状态，子物体随新 canvas 全部重建。
-        _labels.Clear();
-        _hudShown = null;
+    private static bool TryGetHeadCanvasPos(ScannedTarget target, Camera cam, Rect canvas,
+        ScanProjection projection, out Vector2 local, out float distance)
+    {
+        local = default;
+        distance = 0f;
 
         try
         {
-            var canvasGo = new GameObject("CombatAugmentationSystem Overlay", typeof(RectTransform), typeof(Canvas));
-            _canvas = canvasGo.GetComponent<Canvas>();
-            _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            _canvas.sortingOrder = 32000;
-            _canvasRect = (RectTransform)canvasGo.transform;
+            var player = target.Player;
+            var bones = player.PlayerBones;
+            var head = bones?.Head?.position ?? player.Transform.position + Vector3.up * 1.6f;
+            distance = Vector3.Distance(cam.transform.position, head);
 
-            var meshGo = new GameObject("HUD Mesh", typeof(RectTransform), typeof(CanvasRenderer), typeof(SkillHudGraphic));
-            meshGo.transform.SetParent(_canvasRect, false);
-            var meshRect = (RectTransform)meshGo.transform;
-            meshRect.anchorMin = Vector2.zero;
-            meshRect.anchorMax = Vector2.one;
-            meshRect.offsetMin = Vector2.zero;
-            meshRect.offsetMax = Vector2.zero;
+            var vp = cam.WorldToViewportPoint(target.Marked ? head : head + Vector3.up * 0.34f);
+            if (vp.z <= cam.nearClipPlane + 0.01f || !float.IsFinite(vp.x) || !float.IsFinite(vp.y))
+                return false;
 
-            _graphic = meshGo.GetComponent<SkillHudGraphic>();
-            _graphic.raycastTarget = false;
-
-            _font = LoadFont();
-            Plugin.Log.LogInfo("[CAS] HUD overlay created");
-            return true;
+            local.x = canvas.xMin + vp.x * canvas.width;
+            local.y = canvas.yMin + vp.y * canvas.height;
+            if (target.Marked)
+            {
+                var chest = bones?.Ribcage;
+                var hips = bones?.Pelvis;
+                local.y = projection.MarkerY(canvas, vp,
+                    chest != null ? cam.WorldToViewportPoint(chest.position) : default,
+                    hips != null ? cam.WorldToViewportPoint(hips.position) : default);
+            }
+            return float.IsFinite(local.y);
         }
-        catch (System.Exception ex)
+        catch
         {
-            Plugin.Log.LogError($"[CAS] overlay init failed: {ex}");
             return false;
         }
     }
 
-    private Camera? ResolveCamera()
+    private void ReadResources(out float energy, out float hydration, out bool valid)
     {
-        _cam = CameraResolver.Resolve();
-        return _cam;
-    }
-
-    private static Font? LoadFont()
-    {
-        Font? font = null;
+        energy = 0f;
+        hydration = 0f;
+        valid = false;
         try
         {
-            font = Font.CreateDynamicFontFromOSFont("Segoe UI", 14);
+            var hc = _raid.MainPlayer?.ActiveHealthController;
+            if (hc == null)
+                return;
+            energy = hc.Energy.Current;
+            hydration = hc.Hydration.Current;
+            valid = true;
         }
         catch
         {
-            // ignore
         }
-
-        if (font == null)
-        {
-            try
-            {
-                font = Resources.GetBuiltinResource<Font>("Arial.ttf");
-            }
-            catch
-            {
-                // ignore
-            }
-        }
-
-        if (font == null)
-        {
-            try
-            {
-                font = Font.CreateDynamicFontFromOSFont("Arial", 14);
-            }
-            catch
-            {
-                // ignore
-            }
-        }
-
-        return font;
     }
+
+    // ── UGUI 树构建 ──────────────────────────────────────────
+
+    private bool Ensure()
+    {
+        if (_canvas != null && _dockRoot != null && _wheelRoot != null)
+            return true;
+
+        _markerPool.Clear();
+        _allLabels.Clear();
+        _appliedFont = null;
+        _hudShown = null;
+
+        try
+        {
+            _assets?.Dispose();
+            _assets = new TarkovHudAssets();
+
+            var canvasGo = new GameObject("CombatAugmentationSystem TarkovHUD");
+            _canvas = canvasGo.AddComponent<Canvas>();
+            _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            _canvas.sortingOrder = 32000;
+
+            var scaler = canvasGo.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1920f, 1080f);
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+            scaler.matchWidthOrHeight = 0.5f;
+
+            _canvasRect = canvasGo.GetComponent<RectTransform>();
+
+            _hudScaleRoot = CreateRect("HUD_Root", _canvasRect);
+            FillRect(_hudScaleRoot);
+
+            BuildScanBoxUi(_hudScaleRoot);
+            _markersRoot = CreateRect("TargetMarkers", _hudScaleRoot);
+            FillRect(_markersRoot);
+
+            BuildDockUi(_hudScaleRoot);
+            BuildWheelUi(_hudScaleRoot);
+
+            Plugin.Log.LogInfo("[CAS] Tarkov-style tactical HUD created");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[CAS] HUD init failed: {ex}");
+            return false;
+        }
+    }
+
+    private void BuildDockUi(RectTransform parent)
+    {
+        const float cardW = 114f;
+        const float cardH = 48f;
+        const float gap = 6f;
+        float totalW = cardW * 3f + gap * 2f;
+
+        _dockRoot = CreateRect("TacticalDock", parent);
+        _dockRoot.anchorMin = new Vector2(0.5f, 0f);
+        _dockRoot.anchorMax = new Vector2(0.5f, 0f);
+        _dockRoot.pivot = new Vector2(0.5f, 0f);
+        _dockRoot.anchoredPosition = new Vector2(0f, 82f);
+        _dockRoot.sizeDelta = new Vector2(totalW, cardH + 20f);
+
+        // 顶部单行微距遥测条
+        var headerBar = CreateRect("HeaderBar", _dockRoot);
+        headerBar.anchorMin = new Vector2(0f, 1f);
+        headerBar.anchorMax = new Vector2(1f, 1f);
+        headerBar.pivot = new Vector2(0.5f, 1f);
+        headerBar.anchoredPosition = Vector2.zero;
+        headerBar.sizeDelta = new Vector2(0f, 16f);
+
+        _dockHeaderLeft = CreateText(headerBar, "T-800 // AUG", 11f, TarkovHudAssets.Muted, TextAlignmentOptions.MidlineLeft);
+        FillRect(_dockHeaderLeft.rectTransform, left: 2f, right: 120f);
+
+        _dockHeaderRight = CreateText(headerBar, string.Empty, 11f, TarkovHudAssets.Muted, TextAlignmentOptions.MidlineRight);
+        FillRect(_dockHeaderRight.rectTransform, left: 100f, right: 2f);
+
+        Sprite?[] icons = { _assets!.IconScan, _assets.IconShield, _assets.IconOverdrive };
+
+        for (int i = 0; i < 3; i++)
+        {
+            var cardRect = CreateRect($"Slot_{i}", _dockRoot);
+            cardRect.anchorMin = new Vector2(0f, 0f);
+            cardRect.anchorMax = new Vector2(0f, 0f);
+            cardRect.pivot = new Vector2(0f, 0f);
+            cardRect.anchoredPosition = new Vector2(i * (cardW + gap), 0f);
+            cardRect.sizeDelta = new Vector2(cardW, cardH);
+
+            var bg = AddImage(cardRect, TarkovHudAssets.PanelBg, null);
+
+            var borderRect = CreateRect("Border", cardRect);
+            FillRect(borderRect);
+            var border = AddImage(borderRect, TarkovHudAssets.BorderSubtle, _assets.FrameSprite, sliced: true);
+
+            // 左侧图标
+            var iconRect = CreateRect("Icon", cardRect);
+            iconRect.anchorMin = new Vector2(0f, 0.5f);
+            iconRect.anchorMax = new Vector2(0f, 0.5f);
+            iconRect.pivot = new Vector2(0f, 0.5f);
+            iconRect.anchoredPosition = new Vector2(9f, 2f);
+            iconRect.sizeDelta = new Vector2(24f, 24f);
+            var iconImg = AddImage(iconRect, TarkovHudAssets.Ink, icons[i]);
+
+            // 左上角塔科夫键帽 [V]（仅当前选中槽位显示）
+            var keycapRect = CreateRect("Keycap", cardRect);
+            keycapRect.anchorMin = new Vector2(0f, 1f);
+            keycapRect.anchorMax = new Vector2(0f, 1f);
+            keycapRect.pivot = new Vector2(0f, 1f);
+            keycapRect.anchoredPosition = new Vector2(-1f, 1f);
+            keycapRect.sizeDelta = new Vector2(18f, 16f);
+            AddImage(keycapRect, TarkovHudAssets.PanelBgDeep, null);
+            var kcBorderRect = CreateRect("KeycapBorder", keycapRect);
+            FillRect(kcBorderRect);
+            var kcBorder = AddImage(kcBorderRect, TarkovHudAssets.BorderTan, _assets.KeycapSprite, sliced: true);
+            var kcText = CreateText(keycapRect, "V", 10f, TarkovHudAssets.Ink, TextAlignmentOptions.Center);
+            kcText.fontStyle = FontStyles.Bold;
+            FillRect(kcText.rectTransform);
+
+            // 右侧标题 + 状态
+            var nameLbl = CreateText(cardRect, string.Empty, 12.5f, TarkovHudAssets.Ink, TextAlignmentOptions.MidlineLeft);
+            nameLbl.fontStyle = FontStyles.Bold;
+            nameLbl.rectTransform.anchorMin = new Vector2(0f, 0.5f);
+            nameLbl.rectTransform.anchorMax = new Vector2(1f, 1f);
+            nameLbl.rectTransform.offsetMin = new Vector2(39f, -1f);
+            nameLbl.rectTransform.offsetMax = new Vector2(-6f, -3f);
+
+            var statusLbl = CreateText(cardRect, string.Empty, 11f, TarkovHudAssets.Muted, TextAlignmentOptions.MidlineLeft);
+            statusLbl.rectTransform.anchorMin = new Vector2(0f, 0f);
+            statusLbl.rectTransform.anchorMax = new Vector2(1f, 0.5f);
+            statusLbl.rectTransform.offsetMin = new Vector2(39f, 6f);
+            statusLbl.rectTransform.offsetMax = new Vector2(-6f, 0f);
+
+            // 底部 3px 实时进度条
+            var trackRect = CreateRect("BarTrack", cardRect);
+            trackRect.anchorMin = new Vector2(0f, 0f);
+            trackRect.anchorMax = new Vector2(1f, 0f);
+            trackRect.pivot = new Vector2(0.5f, 0f);
+            trackRect.offsetMin = new Vector2(2f, 2f);
+            trackRect.offsetMax = new Vector2(-2f, 5f);
+            var trackImg = AddImage(trackRect, new Color32(28, 31, 29, 220), null);
+
+            var fillRect = CreateRect("BarFill", trackRect);
+            FillRect(fillRect);
+            var fillImg = AddImage(fillRect, TarkovHudAssets.ReadyGreen, _assets.WhiteSprite);
+            fillImg.type = Image.Type.Filled;
+            fillImg.fillMethod = Image.FillMethod.Horizontal;
+            fillImg.fillOrigin = 0;
+
+            _slotCards[i] = new SlotCard
+            {
+                Root = cardRect,
+                Background = bg,
+                Border = border,
+                Icon = iconImg,
+                KeycapObj = keycapRect.gameObject,
+                KeycapBorder = kcBorder,
+                KeycapText = kcText,
+                NameLabel = nameLbl,
+                StatusLabel = statusLbl,
+                BarTrack = trackImg,
+                BarFill = fillImg,
+            };
+        }
+    }
+
+    private void BuildWheelUi(RectTransform parent)
+    {
+        _wheelRoot = CreateRect("TacticalWheel", parent);
+        _wheelRootObj = _wheelRoot.gameObject;
+        _wheelRoot.anchorMin = new Vector2(0.5f, 0.5f);
+        _wheelRoot.anchorMax = new Vector2(0.5f, 0.5f);
+        _wheelRoot.pivot = new Vector2(0.5f, 0.5f);
+        _wheelRoot.anchoredPosition = Vector2.zero;
+        _wheelRoot.sizeDelta = new Vector2(WheelRadius * 2.4f, WheelRadius * 2.4f);
+        _wheelGroup = _wheelRootObj.AddComponent<CanvasGroup>();
+        _wheelGroup.blocksRaycasts = false;
+        _wheelGroup.interactable = false;
+
+        Sprite?[] icons = { _assets!.IconScan, _assets.IconShield, _assets.IconOverdrive };
+        // 0 = 正上 (0°), 1 = 右下 (-120°), 2 = 左下 (-240°) — 与 WheelInputController 完全一致
+        float[] zRotations = { 0f, -120f, -240f };
+        float[] labelDeg = { 90f, -30f, 210f };
+
+        float wheelDiameter = WheelRadius * 2.25f;
+
+        for (int i = 0; i < 3; i++)
+        {
+            var secRect = CreateRect($"Sector_{i}", _wheelRoot);
+            secRect.anchorMin = secRect.anchorMax = new Vector2(0.5f, 0.5f);
+            secRect.sizeDelta = new Vector2(wheelDiameter, wheelDiameter);
+            secRect.localEulerAngles = new Vector3(0f, 0f, zRotations[i]);
+            var secImg = AddImage(secRect, TarkovHudAssets.PanelBgDeep, _assets.WheelSectorSprite);
+
+            var arcRect = CreateRect($"OuterArc_{i}", _wheelRoot);
+            arcRect.anchorMin = arcRect.anchorMax = new Vector2(0.5f, 0.5f);
+            arcRect.sizeDelta = new Vector2(wheelDiameter, wheelDiameter);
+            arcRect.localEulerAngles = new Vector3(0f, 0f, zRotations[i]);
+            var arcImg = AddImage(arcRect, TarkovHudAssets.BorderTan, _assets.WheelOuterArcSprite);
+            arcImg.enabled = false;
+
+            float rad = labelDeg[i] * Mathf.Deg2Rad;
+            var contentPos = new Vector2(Mathf.Cos(rad), Mathf.Sin(rad)) * (wheelDiameter * 0.355f);
+            var contentRect = CreateRect($"SectorContent_{i}", _wheelRoot);
+            contentRect.anchorMin = contentRect.anchorMax = new Vector2(0.5f, 0.5f);
+            contentRect.anchoredPosition = contentPos;
+            contentRect.sizeDelta = new Vector2(128f, 76f);
+
+            var iconRect = CreateRect("Icon", contentRect);
+            iconRect.anchorMin = iconRect.anchorMax = new Vector2(0.5f, 1f);
+            iconRect.pivot = new Vector2(0.5f, 1f);
+            iconRect.anchoredPosition = new Vector2(0f, -4f);
+            iconRect.sizeDelta = new Vector2(28f, 28f);
+            var iconImg = AddImage(iconRect, TarkovHudAssets.Ink, icons[i]);
+
+            var titleLbl = CreateText(contentRect, string.Empty, 14f, TarkovHudAssets.Ink, TextAlignmentOptions.Center);
+            titleLbl.fontStyle = FontStyles.Bold;
+            titleLbl.rectTransform.anchorMin = new Vector2(0f, 0.5f);
+            titleLbl.rectTransform.anchorMax = new Vector2(1f, 0.5f);
+            titleLbl.rectTransform.anchoredPosition = new Vector2(0f, -8f);
+            titleLbl.rectTransform.sizeDelta = new Vector2(0f, 20f);
+
+            var statusLbl = CreateText(contentRect, string.Empty, 11.5f, TarkovHudAssets.ReadyGreen, TextAlignmentOptions.Center);
+            statusLbl.rectTransform.anchorMin = new Vector2(0f, 0f);
+            statusLbl.rectTransform.anchorMax = new Vector2(1f, 0f);
+            statusLbl.rectTransform.pivot = new Vector2(0.5f, 0f);
+            statusLbl.rectTransform.anchoredPosition = new Vector2(0f, 6f);
+            statusLbl.rectTransform.sizeDelta = new Vector2(0f, 18f);
+
+            _wheelSectors[i] = new WheelSectorView
+            {
+                SectorBg = secImg,
+                OuterArc = arcImg,
+                Icon = iconImg,
+                Title = titleLbl,
+                Status = statusLbl,
+            };
+        }
+
+        // 中心轮毂圆盘
+        float hubDiameter = wheelDiameter * 0.44f;
+        var hubRect = CreateRect("WheelHub", _wheelRoot);
+        hubRect.anchorMin = hubRect.anchorMax = new Vector2(0.5f, 0.5f);
+        hubRect.sizeDelta = new Vector2(hubDiameter, hubDiameter);
+        AddImage(hubRect, new Color32(195, 190, 175, 240), _assets.CircleHubSprite);
+
+        _hubTitle = CreateText(hubRect, string.Empty, 12.5f, TarkovHudAssets.BorderTan, TextAlignmentOptions.Center);
+        _hubTitle.fontStyle = FontStyles.Bold;
+        _hubTitle.rectTransform.anchorMin = new Vector2(0.08f, 0.68f);
+        _hubTitle.rectTransform.anchorMax = new Vector2(0.92f, 0.86f);
+        _hubTitle.rectTransform.offsetMin = _hubTitle.rectTransform.offsetMax = Vector2.zero;
+
+        _hubDesc = CreateText(hubRect, string.Empty, 10.5f, TarkovHudAssets.Ink, TextAlignmentOptions.Center);
+        _hubDesc.textWrappingMode = TextWrappingModes.Normal;
+        _hubDesc.rectTransform.anchorMin = new Vector2(0.10f, 0.36f);
+        _hubDesc.rectTransform.anchorMax = new Vector2(0.90f, 0.67f);
+        _hubDesc.rectTransform.offsetMin = _hubDesc.rectTransform.offsetMax = Vector2.zero;
+
+        _hubHint = CreateText(hubRect, string.Empty, 10f, TarkovHudAssets.Muted, TextAlignmentOptions.Center);
+        _hubHint.rectTransform.anchorMin = new Vector2(0.10f, 0.22f);
+        _hubHint.rectTransform.anchorMax = new Vector2(0.90f, 0.36f);
+        _hubHint.rectTransform.offsetMin = _hubHint.rectTransform.offsetMax = Vector2.zero;
+
+        _hubTelemetry = CreateText(hubRect, string.Empty, 10.5f, TarkovHudAssets.Muted, TextAlignmentOptions.Center);
+        _hubTelemetry.rectTransform.anchorMin = new Vector2(0.10f, 0.08f);
+        _hubTelemetry.rectTransform.anchorMax = new Vector2(0.90f, 0.22f);
+        _hubTelemetry.rectTransform.offsetMin = _hubTelemetry.rectTransform.offsetMax = Vector2.zero;
+
+        _wheelRootObj.SetActive(false);
+    }
+
+    private void BuildScanBoxUi(RectTransform parent)
+    {
+        _scanBoxRect = CreateRect("TacticalScanFrame", parent);
+        _scanBoxRoot = _scanBoxRect.gameObject;
+        _scanBoxRect.anchorMin = _scanBoxRect.anchorMax = new Vector2(0.5f, 0.5f);
+        _scanBoxRect.sizeDelta = new Vector2(640f, 360f);
+
+        // 极细外框线（低透明度不遮挡视野）
+        var hairlineRect = CreateRect("Hairline", _scanBoxRect);
+        FillRect(hairlineRect);
+        AddImage(hairlineRect, new Color(TarkovHudAssets.BorderTan.r, TarkovHudAssets.BorderTan.g, TarkovHudAssets.BorderTan.b, 0.24f), _assets!.FrameSprite, sliced: true);
+
+        // 四角 L 形光学取景括号 + 四边中点短刻度
+        Color bracketCol = new Color(TarkovHudAssets.BorderTan.r, TarkovHudAssets.BorderTan.g, TarkovHudAssets.BorderTan.b, 0.85f);
+        const float len = 24f;
+        const float thick = 2.5f;
+
+        AddCornerBracket(_scanBoxRect, new Vector2(0f, 1f), new Vector2(0f, 1f), len, thick, bracketCol);
+        AddCornerBracket(_scanBoxRect, new Vector2(1f, 1f), new Vector2(1f, 1f), len, thick, bracketCol);
+        AddCornerBracket(_scanBoxRect, new Vector2(0f, 0f), new Vector2(0f, 0f), len, thick, bracketCol);
+        AddCornerBracket(_scanBoxRect, new Vector2(1f, 0f), new Vector2(1f, 0f), len, thick, bracketCol);
+
+        // 四边中点测距刻线
+        Color tickCol = new Color(TarkovHudAssets.ActiveTeal.r, TarkovHudAssets.ActiveTeal.g, TarkovHudAssets.ActiveTeal.b, 0.55f);
+        AddEdgeTick(_scanBoxRect, new Vector2(0.5f, 1f), new Vector2(1.5f, 8f), new Vector2(0f, -4f), tickCol);
+        AddEdgeTick(_scanBoxRect, new Vector2(0.5f, 0f), new Vector2(1.5f, 8f), new Vector2(0f, 4f), tickCol);
+        AddEdgeTick(_scanBoxRect, new Vector2(0f, 0.5f), new Vector2(8f, 1.5f), new Vector2(4f, 0f), tickCol);
+        AddEdgeTick(_scanBoxRect, new Vector2(1f, 0.5f), new Vector2(8f, 1.5f), new Vector2(-4f, 0f), tickCol);
+
+        // 左上/右上扫描状态文字
+        _scanBoxTagLeft = CreateText(_scanBoxRect, string.Empty, 11f, new Color(TarkovHudAssets.BorderTan.r, TarkovHudAssets.BorderTan.g, TarkovHudAssets.BorderTan.b, 0.78f), TextAlignmentOptions.BottomLeft);
+        _scanBoxTagLeft.rectTransform.anchorMin = new Vector2(0f, 1f);
+        _scanBoxTagLeft.rectTransform.anchorMax = new Vector2(0.5f, 1f);
+        _scanBoxTagLeft.rectTransform.pivot = new Vector2(0f, 0f);
+        _scanBoxTagLeft.rectTransform.anchoredPosition = new Vector2(2f, 4f);
+        _scanBoxTagLeft.rectTransform.sizeDelta = new Vector2(0f, 16f);
+
+        _scanBoxTagRight = CreateText(_scanBoxRect, string.Empty, 11f, new Color(TarkovHudAssets.ActiveTeal.r, TarkovHudAssets.ActiveTeal.g, TarkovHudAssets.ActiveTeal.b, 0.85f), TextAlignmentOptions.BottomRight);
+        _scanBoxTagRight.rectTransform.anchorMin = new Vector2(0.5f, 1f);
+        _scanBoxTagRight.rectTransform.anchorMax = new Vector2(1f, 1f);
+        _scanBoxTagRight.rectTransform.pivot = new Vector2(1f, 0f);
+        _scanBoxTagRight.rectTransform.anchoredPosition = new Vector2(-2f, 4f);
+        _scanBoxTagRight.rectTransform.sizeDelta = new Vector2(0f, 16f);
+
+        _scanBoxRoot.SetActive(false);
+    }
+
+    private static void AddCornerBracket(RectTransform parent, Vector2 anchor, Vector2 pivot, float len, float thick, Color col)
+    {
+        var h = CreateRect("BracketH", parent);
+        h.anchorMin = h.anchorMax = anchor;
+        h.pivot = pivot;
+        h.anchoredPosition = Vector2.zero;
+        h.sizeDelta = new Vector2(len, thick);
+        AddImage(h, col, null);
+
+        var v = CreateRect("BracketV", parent);
+        v.anchorMin = v.anchorMax = anchor;
+        v.pivot = pivot;
+        v.anchoredPosition = Vector2.zero;
+        v.sizeDelta = new Vector2(thick, len);
+        AddImage(v, col, null);
+    }
+
+    private static void AddEdgeTick(RectTransform parent, Vector2 anchor, Vector2 size, Vector2 offset, Color col)
+    {
+        var t = CreateRect("Tick", parent);
+        t.anchorMin = t.anchorMax = anchor;
+        t.pivot = new Vector2(0.5f, 0.5f);
+        t.anchoredPosition = offset;
+        t.sizeDelta = size;
+        AddImage(t, col, null);
+    }
+
+    private TargetMarkerView GetOrCreateMarker(int index)
+    {
+        while (_markerPool.Count <= index)
+        {
+            var root = CreateRect($"TargetMarker_{_markerPool.Count}", _markersRoot!);
+            root.anchorMin = root.anchorMax = new Vector2(0.5f, 0.5f);
+            root.sizeDelta = new Vector2(80f, 52f);
+
+            var chevRect = CreateRect("Chevron", root);
+            chevRect.anchorMin = chevRect.anchorMax = new Vector2(0.5f, 0.5f);
+            chevRect.anchoredPosition = new Vector2(0f, 0f);
+            chevRect.sizeDelta = Vector2.one * ScanProjection.ChevronSize;
+            var chev = AddImage(chevRect, TarkovHudAssets.AlertRed, _assets!.IconChevron);
+
+            var ringBgRect = CreateRect("ProgressBg", root);
+            ringBgRect.anchorMin = ringBgRect.anchorMax = new Vector2(0.5f, 0.5f);
+            ringBgRect.anchoredPosition = new Vector2(0f, -12f);
+            ringBgRect.sizeDelta = new Vector2(24f, 24f);
+            var ringBg = AddImage(ringBgRect, new Color32(14, 17, 15, 170), _assets.RingSprite);
+
+            var ringFillRect = CreateRect("ProgressFill", root);
+            ringFillRect.anchorMin = ringFillRect.anchorMax = new Vector2(0.5f, 0.5f);
+            ringFillRect.anchoredPosition = new Vector2(0f, -12f);
+            ringFillRect.sizeDelta = new Vector2(24f, 24f);
+            var ringFill = AddImage(ringFillRect, TarkovHudAssets.ActiveTeal, _assets.RingSprite);
+            ringFill.type = Image.Type.Filled;
+            ringFill.fillMethod = Image.FillMethod.Radial360;
+            ringFill.fillOrigin = (int)Image.Origin360.Top;
+            ringFill.fillClockwise = true;
+
+            var distLbl = CreateText(root, string.Empty, 12f, TarkovHudAssets.Ink, TextAlignmentOptions.Center);
+            distLbl.fontStyle = FontStyles.Bold;
+            distLbl.rectTransform.anchorMin = distLbl.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+            distLbl.rectTransform.anchoredPosition = new Vector2(0f, 14f);
+            distLbl.rectTransform.sizeDelta = new Vector2(72f, 16f);
+
+            var subLbl = CreateText(root, string.Empty, 9.5f, TarkovHudAssets.CooldownAmber, TextAlignmentOptions.Center);
+            subLbl.fontStyle = FontStyles.Bold;
+            subLbl.rectTransform.anchorMin = subLbl.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+            subLbl.rectTransform.anchoredPosition = new Vector2(0f, 26f);
+            subLbl.rectTransform.sizeDelta = new Vector2(68f, 14f);
+
+            var view = new TargetMarkerView
+            {
+                RootObj = root.gameObject,
+                Root = root,
+                Chevron = chev,
+                ProgressBg = ringBg,
+                ProgressRing = ringFill,
+                DistLabel = distLbl,
+                SubLabel = subLbl,
+            };
+            view.RootObj.SetActive(false);
+            _markerPool.Add(view);
+        }
+
+        return _markerPool[index];
+    }
+
+    // ── UGUI 辅助构造 ────────────────────────────────────────
+
+    private static RectTransform CreateRect(string name, Transform parent)
+    {
+        var go = new GameObject(name);
+        var rt = go.AddComponent<RectTransform>();
+        rt.SetParent(parent, false);
+        return rt;
+    }
+
+    private static void FillRect(RectTransform rt, float left = 0f, float top = 0f, float right = 0f, float bottom = 0f)
+    {
+        rt.anchorMin = Vector2.zero;
+        rt.anchorMax = Vector2.one;
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.offsetMin = new Vector2(left, bottom);
+        rt.offsetMax = new Vector2(-right, -top);
+    }
+
+    private static Image AddImage(RectTransform rt, Color color, Sprite? sprite, bool sliced = false)
+    {
+        var img = rt.gameObject.AddComponent<Image>();
+        img.sprite = sprite;
+        img.color = color;
+        img.type = sliced && sprite != null ? Image.Type.Sliced : Image.Type.Simple;
+        img.raycastTarget = false;
+        return img;
+    }
+
+    private TextMeshProUGUI CreateText(Transform parent, string text, float size, Color color, TextAlignmentOptions align)
+    {
+        var rt = CreateRect("TMP", parent);
+        var tmp = rt.gameObject.AddComponent<TextMeshProUGUI>();
+        if (_assets?.FontAsset != null)
+            tmp.font = _assets.FontAsset;
+        tmp.fontSize = size;
+        tmp.color = color;
+        tmp.text = text;
+        tmp.alignment = align;
+        tmp.richText = false;
+        tmp.textWrappingMode = TextWrappingModes.NoWrap;
+        tmp.overflowMode = TextOverflowModes.Overflow;
+        tmp.raycastTarget = false;
+
+        // 微妙暗影描边保证任意战场背景（雪地/室内/夜视）均清晰可读
+        try
+        {
+            tmp.outlineWidth = 0.09f;
+            tmp.outlineColor = new Color32(8, 10, 9, 230);
+        }
+        catch
+        {
+        }
+
+        _allLabels.Add(tmp);
+        return tmp;
+    }
+
+    private void SyncLabelFontsIfNeeded()
+    {
+        var desired = _assets?.FontAsset;
+        if (desired == null || Il2CppCompat.Same(desired, _appliedFont))
+            return;
+
+        _appliedFont = desired;
+        for (int i = 0; i < _allLabels.Count; i++)
+        {
+            var lbl = _allLabels[i];
+            if (lbl != null)
+                lbl.font = desired;
+        }
+    }
+
+    private static void SetText(TextMeshProUGUI label, string text)
+    {
+        if (label != null && label.text != text)
+            label.text = text;
+    }
+
+    private static string FormatKeyShort(KeyCode key) => key switch
+    {
+        KeyCode.CapsLock => "CAP",
+        KeyCode.LeftShift or KeyCode.RightShift => "SHF",
+        KeyCode.LeftControl or KeyCode.RightControl => "CTL",
+        KeyCode.LeftAlt or KeyCode.RightAlt => "ALT",
+        KeyCode.Mouse3 => "M4",
+        KeyCode.Mouse4 => "M5",
+        KeyCode.Space => "SPC",
+        _ => key.ToString().Length > 3 ? key.ToString().Substring(0, 3).ToUpperInvariant() : key.ToString().ToUpperInvariant(),
+    };
 
     public void Dispose()
     {
@@ -562,14 +1187,24 @@ public sealed class OverlayService : System.IDisposable
             if (_canvas != null)
                 UnityEngine.Object.Destroy(_canvas.gameObject);
         }
-        catch (System.Exception ex)
+        catch (Exception ex)
         {
             Plugin.Log.LogWarning($"[CAS] overlay dispose failed: {ex.Message}");
         }
 
+        _assets?.Dispose();
+        _assets = null;
         _canvas = null;
         _canvasRect = null;
-        _graphic = null;
-        _labels.Clear();
+        _hudScaleRoot = null;
+        _dockRoot = null;
+        _wheelRoot = null;
+        _wheelRootObj = null;
+        _scanBoxRoot = null;
+        _scanBoxRect = null;
+        _markersRoot = null;
+        _markerPool.Clear();
+        _allLabels.Clear();
+        _appliedFont = null;
     }
 }

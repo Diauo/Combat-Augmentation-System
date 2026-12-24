@@ -1,83 +1,57 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>netstandard2.1</TargetFramework>
-    <LangVersion>10.0</LangVersion>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>CombatAugmentationSystem</AssemblyName>
     <RootNamespace>CombatAugmentationSystem.Client</RootNamespace>
-    <Version>1.0.1</Version>
+    <Version>2.0.2</Version>
+    <Deterministic>true</Deterministic>
+    <DebugType>portable</DebugType>
+    <SptDir Condition="'$(SptDir)' == ''">E:\Games\SPT_EFT_5.0</SptDir>
+    <BepInExCoreDir Condition="'$(BepInExCoreDir)' == ''">$(SptDir)\BepInEx\core</BepInExCoreDir>
+    <BepInExInteropDir Condition="'$(BepInExInteropDir)' == ''">$(SptDir)\BepInEx\interop</BepInExInteropDir>
+    <SptClientDir Condition="'$(SptClientDir)' == ''">$(SptDir)\BepInEx\plugins\sptushonka</SptClientDir>
   </PropertyGroup>
 
-  <!-- SPT 4.1.6 client-side references (copied from the game install E:\Games\SPT_EFT).
-       Assembly-CSharp -> hollowed.dll (official deobfuscated reference assembly).
-       Private=false: never bundle these into the plugin output. -->
+  <!-- SPT 5.0 (BepInEx 6 + IL2CPP + Unity 6) client references.
+       Private=false: never bundle game/BepInEx/SPT assemblies into output. -->
   <ItemGroup>
-    <Reference Include="0Harmony">
-      <HintPath>libs/0Harmony.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="BepInEx">
-      <HintPath>libs/BepInEx.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="spt-reflection">
-      <HintPath>libs/spt-reflection.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="Assembly-CSharp">
-      <HintPath>libs/hollowed.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine">
-      <HintPath>libs/UnityEngine.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.CoreModule">
-      <HintPath>libs/UnityEngine.CoreModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.IMGUIModule">
-      <HintPath>libs/UnityEngine.IMGUIModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.InputLegacyModule">
-      <HintPath>libs/UnityEngine.InputLegacyModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.TextRenderingModule">
-      <HintPath>libs/UnityEngine.TextRenderingModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.UI">
-      <HintPath>libs/UnityEngine.UI.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.UIModule">
-      <HintPath>libs/UnityEngine.UIModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.PhysicsModule">
-      <HintPath>libs/UnityEngine.PhysicsModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="Comfort">
-      <HintPath>libs/Comfort.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="Sirenix.Serialization">
-      <HintPath>libs/Sirenix.Serialization.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="Sirenix.Utilities">
-      <HintPath>libs/Sirenix.Utilities.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="Sirenix.Serialization.Config">
-      <HintPath>libs/Sirenix.Serialization.Config.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
+    <Compile Remove="tests\**\*.cs" />
+    <Reference Include="$(BepInExCoreDir)\0Harmony.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExCoreDir)\BepInEx.Core.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExCoreDir)\BepInEx.Unity.Common.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExCoreDir)\BepInEx.Unity.IL2CPP.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExCoreDir)\Il2CppInterop.Common.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExCoreDir)\Il2CppInterop.Runtime.dll"><Private>false</Private></Reference>
+    <Reference Include="$(SptClientDir)\SPTushonka.Common.dll"><Private>false</Private></Reference>
+    <Reference Include="$(SptClientDir)\SPTushonka.Core.dll"><Private>false</Private></Reference>
+    <Reference Include="$(SptClientDir)\SPTushonka.Reflection.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\Assembly-CSharp.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\BSG.GameSettings.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\Comfort.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\CoreServices.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\DissonanceVoip.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\NetworkPackets.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\PlayerEnums.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\Il2Cppmscorlib.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\Il2CppSystem.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\Il2CppSystem.Core.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\Sirenix.Serialization.Config.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\Sirenix.Serialization.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\Sirenix.Utilities.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\Unity.TextMeshPro.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\UnityEngine.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\UnityEngine.CoreModule.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\UnityEngine.IMGUIModule.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\UnityEngine.InputLegacyModule.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\UnityEngine.PhysicsModule.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\UnityEngine.TextCoreFontEngineModule.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\UnityEngine.TextRenderingModule.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\UnityEngine.UI.dll"><Private>false</Private></Reference>
+    <Reference Include="$(BepInExInteropDir)\UnityEngine.UIModule.dll"><Private>false</Private></Reference>
   </ItemGroup>
 
 </Project>

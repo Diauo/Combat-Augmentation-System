@@ -6,8 +6,14 @@ public interface ISkill
     /// <summary>稳定标识（配置与轮盘排序用）。</summary>
     string Id { get; }
 
-    /// <summary>显示名（轮盘 / 日志用）。</summary>
+    /// <summary>简短战术代号（HUD 槽位角标用）。</summary>
+    string Code { get; }
+
+    /// <summary>显示名（轮盘 / HUD / 日志用）。</summary>
     string DisplayName { get; }
+
+    /// <summary>简短战术说明（轮盘悬停提示用）。</summary>
+    string Description { get; }
 
     /// <summary>当前是否可激活（未激活中、无冷却）。</summary>
     bool Ready { get; }
@@ -26,6 +32,9 @@ public interface ISkill
 
     /// <summary>是否处于加速冷却（HUD 脉冲标记用）。</summary>
     bool IsBurning { get; }
+
+    /// <summary>是否处于缺水减速冷却（HUD 提示用）。</summary>
+    bool IsDehydratedCooldown { get; }
 
     /// <summary>状态文本（轮盘与 HUD 显示：就绪 / 生效中 / 冷却倒计时）。</summary>
     string StatusText { get; }

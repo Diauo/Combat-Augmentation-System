@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <SptDir Condition="'$(SptDir)' == ''">E:\Games\SPT_EFT_5.0</SptDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Visuals\ScanPass.cs" Link="ScanPass.cs" />
+    <Compile Include="..\..\Visuals\ScanProjection.cs" Link="ScanProjection.cs" />
+    <Reference Include="$(SptDir)\BepInEx\core\BepInEx.Core.dll;
+                        $(SptDir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll;
+                        $(SptDir)\BepInEx\core\Il2CppInterop.Runtime.dll;
+                        $(SptDir)\BepInEx\interop\Il2Cppmscorlib.dll;
+                        $(SptDir)\BepInEx\interop\UnityEngine.CoreModule.dll;
+                        $(SptDir)\BepInEx\interop\UnityEngine.ImageConversionModule.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

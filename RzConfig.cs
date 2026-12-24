@@ -27,6 +27,13 @@ internal static class RzConfig
             "输出技能细节日志（扫描目标数/能量/冷却/轮盘开关等）。\n" +
             "Verbose skill logging for troubleshooting.");
 
+        HudScale = config.Bind(SecGeneral,
+            "HUD Scale | 界面缩放",
+            1f,
+            new ConfigDescription(
+                "战术 HUD 整体缩放倍率。\nOverall tactical HUD scale multiplier.",
+                new AcceptableValueRange<float>(0.75f, 1.4f)));
+
         // ── 轮盘 & 输入 ──────────────────────────────────────
         SkillKey = config.Bind(SecInput,
             "Skill Key | 技能键",
@@ -147,28 +154,35 @@ internal static class RzConfig
         ScanShowDistance = config.Bind(SecScan,
             "Show Distance | 显示距离",
             true,
-            "倒三角上方显示距离。\nShow the distance above the marker triangle.");
+            "在目标标记上方显示距离。\nShow the distance above the target marker.");
 
+        OutlineWidthPx = config.Bind(SecScan,
+            "Outline Width (px) | 描边宽度（像素）",
+            3f,
+            new ConfigDescription("设为 1 时，所有距离和倍率都使用 1 像素细描边。更高的值控制近距离宽度，目标变小时描边自动变细。\nSet to 1 for a constant 1 px outline at all distances and zoom levels. Higher values set the close-range width, which decreases as targets appear smaller.",
+                new AcceptableValueRange<float>(1f, 5f)));
+
+        // Keep the original bilingual key so existing F12 opacity settings carry over.
         ChamsOpacity = config.Bind(SecScan,
-            "Silhouette Opacity | 剪影透明度",
-            0.65f,
-            new ConfigDescription("穿墙剪影的不透明度。\nThrough-wall silhouette opacity.",
-                new AcceptableValueRange<float>(0.1f, 1f)));
+            "Occluded Hatch Opacity | 遮挡斜虚线透明度",
+            0.75f,
+            new ConfigDescription("只影响被遮挡部位的灰白斜线。可见部位保留原始细节。\nOpacity of the grey and white stripes behind cover. Visible surfaces keep their original appearance.",
+                new AcceptableValueRange<float>(0.15f, 1f)));
 
         PmcChamColor = config.Bind(SecScan,
-            "PMC Silhouette Color | PMC 剪影颜色",
-            new Color(1f, 0.25f, 0.25f),
-            "PMC 剪影颜色（RGBA）。\nPMC silhouette colour.");
+            "PMC Marker Color | PMC 标记颜色",
+            new Color(0.95f, 0.24f, 0.22f),
+            "PMC 描边与头顶标记颜色（RGBA）。\nPMC outline and marker colour.");
 
         ScavChamColor = config.Bind(SecScan,
-            "Scav Silhouette Color | Scav 剪影颜色",
-            new Color(1f, 0.85f, 0.1f),
-            "Scav 剪影颜色（RGBA）。\nScav silhouette colour.");
+            "Scav Marker Color | Scav 标记颜色",
+            new Color(0.96f, 0.78f, 0.16f),
+            "Scav 描边与头顶标记颜色（RGBA）。\nScav outline and marker colour.");
 
         BossChamColor = config.Bind(SecScan,
-            "Boss Silhouette Color | Boss 剪影颜色",
-            new Color(1f, 0.15f, 0.9f),
-            "Boss 剪影颜色（RGBA）。\nBoss silhouette colour.");
+            "Boss Marker Color | Boss 标记颜色",
+            new Color(0.92f, 0.22f, 0.85f),
+            "Boss 描边与头顶标记颜色（RGBA）。\nBoss outline and marker colour.");
 
         // ── 资源 ─────────────────────────────────────────────
         EnergyCostEnabled = config.Bind(SecResources,
@@ -236,10 +250,16 @@ internal static class RzConfig
                 new AcceptableValueRange<float>(10f, 2000f)));
 
         ShieldPanelSize = config.Bind(SecShield,
-            "Panel Size (m) | 面板尺寸（米）",
+            "Shield Scale | 护盾整体缩放",
             1f,
-            new ConfigDescription("六角蜂窝盾面的尺寸（米，外接直径）。\nHex honeycomb shield panel size in metres (bounding diameter).",
+            new ConfigDescription("1.80m × 1.50m 楔形一体化立场盾的整体缩放倍率（1.0 = 设计图标准尺寸）。\nOverall scale multiplier for the 1.80m x 1.50m wedge shield (1.0 = blueprint scale).",
                 new AcceptableValueRange<float>(0.6f, 2.2f)));
+
+        ShieldDistanceOffset = config.Bind(SecShield,
+            "Forward Offset (m) | 护盾前移距离（米）",
+            0.48f,
+            new ConfigDescription("护盾相对玩家视线的前移余量（默认 0.48m，使正面位于约 1.26m 处，彻底让开举枪瞄具与消音器）。\nForward clearance offset in metres (default 0.48m places front face at ~1.26m, clear of rifles & optics during ADS).",
+                new AcceptableValueRange<float>(0f, 1.2f)));
 
         ShieldArmorClass = config.Bind(SecShield,
             "Armor Class | 防护等级",
@@ -250,10 +270,10 @@ internal static class RzConfig
                 new AcceptableValueRange<int>(1, 6)));
 
         ShieldOpacity = config.Bind(SecShield,
-            "Opacity | 不透明度",
-            0.05f,
-            new ConfigDescription("盾面的整体不透明度（越低越透明，越不挡视线）。\nOverall shield opacity (lower = more transparent).",
-                new AcceptableValueRange<float>(0.05f, 0.8f)));
+            "Opacity | 折面不透明度",
+            0.12f,
+            new ConfigDescription("楔形盾能量玻璃折面的不透明度（上斜面视线带更通透，棱边始终清晰）。\nOverall opacity of the translucent wedge shield facets (upper sightline slope stays clearer while glowing edges remain crisp).",
+                new AcceptableValueRange<float>(0.03f, 0.65f)));
 
         ShieldBlockExplosions = config.Bind(SecShield,
             "Block Explosions | 拦截爆炸伤害",
@@ -329,10 +349,10 @@ internal static class RzConfig
             "Endurance,Vitality,StressResistance,RecoilControl,AimMaster,Health,MagDrills,DrawMaster,TroubleShooting,Strength,CovertMovement",
             "生效期间强化的技能列表（英文名，逗号分隔；游戏 ESkillId 名）。\n" +
             "Skills boosted while active (comma-separated ESkillId names).");
-
     }
 
     internal static ConfigEntry<bool> DebugLog = null!;
+    internal static ConfigEntry<float> HudScale = null!;
     internal static ConfigEntry<KeyCode> SkillKey = null!;
     internal static ConfigEntry<int> WheelHoldMs = null!;
     internal static ConfigEntry<bool> SwallowCapsToggle = null!;
@@ -352,6 +372,7 @@ internal static class RzConfig
     internal static ConfigEntry<float> ScanMinEnergy = null!;
     internal static ConfigEntry<float> ScanOffCooldown = null!;
     internal static ConfigEntry<bool> ScanShowDistance = null!;
+    internal static ConfigEntry<float> OutlineWidthPx = null!;
     internal static ConfigEntry<float> ChamsOpacity = null!;
     internal static ConfigEntry<Color> PmcChamColor = null!;
     internal static ConfigEntry<Color> ScavChamColor = null!;
@@ -367,6 +388,7 @@ internal static class RzConfig
     internal static ConfigEntry<float> ShieldEnergyDrain = null!;
     internal static ConfigEntry<float> ShieldDurability = null!;
     internal static ConfigEntry<float> ShieldPanelSize = null!;
+    internal static ConfigEntry<float> ShieldDistanceOffset = null!;
     internal static ConfigEntry<int> ShieldArmorClass = null!;
     internal static ConfigEntry<float> ShieldOpacity = null!;
     internal static ConfigEntry<bool> ShieldBlockExplosions = null!;

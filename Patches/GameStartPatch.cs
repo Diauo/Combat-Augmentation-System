@@ -1,17 +1,17 @@
 using System.Reflection;
 using EFT;
 using CombatAugmentationSystem.Client.Core;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace CombatAugmentationSystem.Client.Patches;
 
 /// <summary>进战局后在 GameWorld 上挂载 RaidManager（一次/每局）。</summary>
-public class GameStartPatch : ModulePatch
+public sealed class GameStartPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod() =>
         typeof(GameWorld).GetMethod(
             "OnGameStarted",
-            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!;
 
     [PatchPostfix]
     private static void Postfix(GameWorld __instance)

@@ -12,11 +12,10 @@ internal static class WheelGate
 }
 
 /// <summary>
-/// 技能轮盘输入控制器（v2 语义）：
+/// 技能轮盘输入控制器：
 ///  · 单击技能键（&lt; 阈值）→ 触发当前选中的技能；
 ///  · 按住技能键（≥ 阈值）→ 弹出轮盘，仅用于【选择】技能：
 ///      鼠标悬停高亮，松开或左键点击 = 确认选择（不触发）；松开时未高亮 = 取消。
-/// 视觉由 HUD 覆盖层绘制。
 /// </summary>
 internal sealed class WheelInputController
 {
@@ -27,13 +26,14 @@ internal sealed class WheelInputController
         Open,
     }
 
-    private const float SelectionDeadzonePx = 40f;
+    private const float SelectionDeadzonePx = 44f;
 
     private readonly RaidManager _raid;
     private readonly List<ISkill> _skills = new();
 
     private Phase _phase = Phase.Idle;
     private float _pressTime;
+    private float _openTime;
     private int _highlighted = -1;
     private int _selectedIndex;
 
@@ -47,6 +47,8 @@ internal sealed class WheelInputController
     }
 
     internal bool IsOpen => _phase == Phase.Open;
+
+    internal float OpenElapsed => IsOpen ? Mathf.Max(0f, Time.unscaledTime - _openTime) : 0f;
 
     internal int HighlightedIndex => _highlighted;
 
@@ -115,7 +117,7 @@ internal sealed class WheelInputController
                 }
                 else if (now - _pressTime >= RzConfig.WheelHoldMs.Value / 1000f)
                 {
-                    OpenWheel();
+                    OpenWheel(now);
                 }
                 break;
 
@@ -139,17 +141,11 @@ internal sealed class WheelInputController
         }
     }
 
-    /// <summary>
-    /// 是否有 UI 遮挡（背包 / 容器 / 菜单打开中）：技能键归 UI 使用，手势不介入。
-    /// 判定三合一（任一成立即视为遮挡）：玩家背包标志 ∪ 手部控制器 IsInventoryOpen()
-    /// （游戏自身判定：手部处于背包姿态）∪ 光标可见（战斗/瞄准时光标不可见）。轮盘自身展开时除外。
-    /// </summary>
+    /// <summary>是否有 UI 遮挡（背包 / 容器 / 菜单打开中）：技能键归 UI 使用，手势不介入。</summary>
     private bool IsUiBlocking()
     {
         if (IsOpen)
-        {
             return false;
-        }
 
         try
         {
@@ -157,20 +153,15 @@ internal sealed class WheelInputController
             if (player != null)
             {
                 if (player.IsInventoryOpened)
-                {
                     return true;
-                }
 
-                var hands = player.HandsController as EFT.Player.FirearmController;
+                var hands = Il2CppCompat.TryCast<EFT.Player.FirearmController>(player.HandsController);
                 if (hands != null && hands.IsInventoryOpen())
-                {
                     return true;
-                }
             }
         }
         catch
         {
-            // ignore — 走光标兜底
         }
 
         try
@@ -199,7 +190,7 @@ internal sealed class WheelInputController
         if (skill == null)
             return;
 
-        // 冷却中按技能键 = 切换“加速冷却”（默认冷却不烧水，只有这里才会加速）
+        // 冷却中按技能键 = 切换“加速冷却”
         if (!skill.Ready && skill.CooldownRemaining > 0f)
         {
             ToggleCooldownBoost();
@@ -264,9 +255,10 @@ internal sealed class WheelInputController
         Plugin.Log.LogInfo($"[CAS] selected '{_skills[_selectedIndex].Id}'");
     }
 
-    private void OpenWheel()
+    private void OpenWheel(float now)
     {
         _phase = Phase.Open;
+        _openTime = now;
         _highlighted = -1;
         WheelGate.IsOpen = true;
         CursorGate.Enter();
@@ -292,18 +284,23 @@ internal sealed class WheelInputController
 
         var center = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
         var delta = (Vector2)UnityEngine.Input.mousePosition - center;
-        if (delta.magnitude < SelectionDeadzonePx)
+        float deadzone = SelectionDeadzonePx * Mathf.Clamp(RzConfig.HudScale.Value, 0.75f, 1.4f);
+        if (delta.magnitude < deadzone)
         {
             _highlighted = -1;
             return;
         }
 
+        // 0 = 正上方 (90°)，顺时针排列（与 3 槽塔科夫扇区布局一致：上=扫描，右下=立场盾，左下=超频）
         float angle = Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg;
         if (angle < 0f)
             angle += 360f;
 
         float sector = 360f / _skills.Count;
-        int index = Mathf.FloorToInt(((90f - angle + 360f) % 360f) / sector);
+        // 使第 0 扇区以正上方 (90°) 为中心：偏移半个扇区
+        float cwFromTop = (90f - angle + 360f) % 360f;
+        float shifted = (cwFromTop + sector * 0.5f) % 360f;
+        int index = Mathf.FloorToInt(shifted / sector);
         _highlighted = Mathf.Clamp(index, 0, _skills.Count - 1);
     }
 

@@ -1,10 +1,12 @@
+using EFT.CameraControl;
 using UnityEngine;
 
 namespace CombatAugmentationSystem.Client.Core;
 
 /// <summary>
-/// 统一相机解析：优先 "FPS Camera"（不要求其处于激活状态——开镜等瞬间状态切换时仍有效），
-/// 失败时退回 Camera.main。缓存失效自动重解析。
+/// 统一相机解析（SPT 5.0）：
+///  · 主相机：优先 CameraManager.Instance.Camera，其次 "FPS Camera"，最后 Camera.main；
+///  · 瞄具相机（PiP 倍镜）：通过 CameraManager.Instance.OpticCameraManager.Camera 解析。
 /// </summary>
 internal static class CameraResolver
 {
@@ -12,6 +14,22 @@ internal static class CameraResolver
 
     internal static Camera? Resolve()
     {
+        try
+        {
+            if (CameraManager.Exist)
+            {
+                var mgrCam = CameraManager.Instance?.Camera;
+                if (mgrCam != null)
+                {
+                    _cached = mgrCam;
+                    return _cached;
+                }
+            }
+        }
+        catch
+        {
+        }
+
         if (_cached != null)
             return _cached;
 
@@ -29,6 +47,28 @@ internal static class CameraResolver
             _cached = Camera.main;
 
         return _cached;
+    }
+
+    internal static Camera? ResolveOptic()
+    {
+        try
+        {
+            if (!CameraManager.Exist)
+                return null;
+
+            var opticMgr = CameraManager.Instance?.OpticCameraManager;
+            if (opticMgr == null)
+                return null;
+
+            var opticCam = opticMgr.Camera;
+            if (opticCam != null && opticCam.enabled && opticCam.gameObject.activeInHierarchy)
+                return opticCam;
+        }
+        catch
+        {
+        }
+
+        return null;
     }
 
     internal static void Reset() => _cached = null;

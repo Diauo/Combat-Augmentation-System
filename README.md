@@ -8,7 +8,7 @@ Ever wondered what happens when a PMC gets experimental combat implants, questio
 
 Meet the T-800.
 
-T-800 adds a tactical augmentation system to SPT, giving you access to enemy scanning, directional force shields, and an emergency combat enhancement package.
+T-800 adds a tactical augmentation system to **SPT 5.0**, giving you access to enemy scanning, an integrated directional force shield, and an emergency combat enhancement package.
 
 Because sometimes, surviving Tarkov requires more than good aim, decent armor, and a suspicious amount of painkillers.
 
@@ -20,125 +20,78 @@ Sometimes, you need to become the problem.
 
 **Know your enemy. Preferably before they know you exist.**
 
-Scan hostiles inside a central 16:9 scanning frame. Targets are analyzed individually, with more distant targets taking longer to identify.
+The T-800 Tactical Scanner identifies hostiles inside a central 16:9 frame. Targets are analyzed individually, with more distant targets taking longer to identify.
 
 - **Clear line of sight:** Scan targets at distances of up to 600 meters.
-- **Obstructed targets:** Walls and terrain limit detection to within 50 meters, with significantly slower scanning.
-- **Target identification:** Successfully scanned enemies appear as through-wall silhouettes with distance indicators.
-- **Continuous tracking:** Targets inside the scanning frame remain tracked, while identification marks last approximately 15 seconds.
+- **Obstructed targets:** Walls and terrain limit detection to within 50 meters, with slower scanning.
+- The scanner outlines PMCs in red, Scavs in yellow and bosses in magenta by default. The contour follows the whole silhouette, including equipment and the held weapon.
+- Visible surfaces keep their normal appearance. Grey and white stripes mark only the parts behind cover. A low wall can hide the legs while leaving the upper body clear. The pattern shows camera visibility. Bullet penetration still depends on the ammunition and the surface.
+- **Continuous tracking:** Targets inside the scanning frame remain tracked, while identification marks last approximately 15 seconds after leaving the frame.
 
-No more wondering whether that silhouette is a PMC, a Scav, or your imagination.
+![Scanner render test with visible, partially covered and fully covered targets](docs/scan-overlay.png)
 
-Well, mostly.
+*Unity render test with simplified models.*
+
+Under **F12 → Combat Augmentation System → 4. Scan → Outline Width (px)**, choose **1** for the thinnest outline at every distance. The default of **3** preserves a thick outline up close. Smaller targets get a thinner contour, independently for each player and camera. The triangle above the target keeps its original size and leaves a gap above the contour.
 
 ### Directional Force Shield
 
 **The best firefight is the one where their bullets don't reach you.**
 
-Deploy a three-panel, hexagonal honeycomb shield in front of your character. The shield consists of a central frontal panel and two side wings angled at 45 degrees.
+Deploy an integrated **1.80m × 1.50m faceted sci-fi wedge shield** wrapping around your front heading (0.90m center front + dual 0.45m wings swept back at 47°, with 28° upper/lower inward bevels and exposed lower shins).
 
-- Physically intercepts incoming enemy projectiles within its protected area.
-- Has limited durability and enters cooldown when the shield breaks.
-- Your own bullets pass through the shield, allowing you to return fire while protected.
-
-It's not invincibility. It's a highly sophisticated way of making someone else's ammunition your engineering department's problem.
-
-*Note: The shield only protects the directions and areas it actually covers. Getting shot from somewhere else is still very much a possibility.*
+- **Clean Minimalist Energy Glass:** Nine planar translucent facets with crisp glowing structural edges, a clearer upper sightline slope for unobstructed ADS, and clean circular impact ripples where enemy rounds strike.
+- **Zero-Lag Frontal Tracking:** Synchronized across `FixedUpdate`, `LateUpdate`, and `Camera.onPreCull` directly to your eye position and horizontal heading without movement or turning lag.
+- **One-Way Ballistics:** Physically intercepts incoming enemy projectiles across the full wedge polyhedron while allowing your own shots to pass freely.
+- Has limited durability (with live HUD durability bar and durability-based color shift) and enters cooldown when broken, depleted, or toggled off.
 
 ### Combat Overdrive
 
 **When the situation is bad, make your body someone else's problem.**
 
-Temporarily pushes the T-800's combat augmentation systems into high-performance operation.
+Temporarily pushes the T-800's combat augmentation systems into high-performance operation:
 
-The package provides:
+- Health regeneration across injured limbs (destroyed limbs remain blacked out).
+- Independent pain suppression and concussion purge.
+- Increased stamina capacity & restoration rate.
+- Incoming damage reduction and carrying weight bonus.
+- Temporary combat skill and Strength speed boosts.
 
-- Health regeneration — unfortunately, blacked-out limbs remain blacked out.
-- Pain suppression.
-- Increased stamina capabilities.
-- Damage reduction.
-- Increased carrying capacity.
-- Temporary increases to skill levels.
-
-*Side effects may include excessive confidence.*
-
-The enhancement remains active only while sufficient energy is available. Once energy runs out, the system shuts down automatically.
-
-No magic healing. No resurrection. Just a heavily modified human refusing to acknowledge that the fight should probably be over.
+Remains active while sufficient energy is available and shuts down automatically if energy runs out.
 
 ## Resource Management
 
-Your augmentations are powerful. Keeping them running is the expensive part.
-
 ### Energy — Your Power Supply
 
-Energy is consumed when activating and maintaining skills. Eating replenishes your energy reserves.
-
-If energy falls too low, all active skills shut down and the system disables further skill use until sufficient energy is restored.
-
-Turns out, food is still important even when most of your body has been replaced with questionable military technology.
+Energy is consumed when activating and maintaining skills. Eating replenishes your energy reserves. If energy drops below the lockout threshold, all active skills shut down and remain locked until you recover.
 
 ### Hydration — Your Cooling System
 
-Skills consume hydration while their cooldowns are running. Every skill on cooldown consumes water independently, so running multiple cooldowns simultaneously increases total hydration consumption.
-
-Need your systems back online faster?
-
-Tap **V** while a skill is cooling down to activate **3× cooldown acceleration**. This significantly increases hydration consumption.
-
-If hydration is depleted, accelerated cooldown recovery becomes unavailable, and cooldown duration doubles.
-
-That's right. Your cutting-edge combat implants are water-cooled.
+Skills consume hydration while cooling down (stacking per active cooldown). Tap **V** while a skill is cooling down to toggle **3× water-cooled acceleration** at higher hydration drain. If hydration runs below the threshold, accelerated cooling disables and cooldown duration doubles.
 
 **Stay hydrated. Stay lethal.**
 
-## Controls & Interface
+## Controls & Tarkov-Style Tactical HUD
 
-### Controls
+- **Hold V:** Open the Tarkov-styled radial module wheel (with live Energy/Hydration telemetry) and select an augmentation.
+- **Tap V:** Activate or toggle the selected skill.
+- **Tap V while a skill is cooling down:** Toggle 3× water-cooled cooldown acceleration.
 
-- **Hold V:** Open the skill wheel and select an augmentation.
-- **Tap V:** Activate the selected skill.
-- **Tap V while a skill is cooling down:** Toggle accelerated cooldown recovery.
-
-### Minimalist Holographic HUD
-
-A clean, unobtrusive interface designed to keep your attention on the fight.
-
-- Radial skill-selection wheel.
-- Bottom-of-screen skill bar.
-- Enemy silhouettes, target markers, and distance indicators.
-- Interface language follows the game's language, with Chinese and English support.
-
-No unnecessary tactical furniture. Your screen has suffered enough.
+The HUD uses Tarkov's native visual language (gunmetal panels, sand-tan accents, native `Bender` typography with automatic CJK fallback, a 3-slot bottom tactical augmentation dock with `[V]` keycap badge and live shield durability/cooldown bars, a 3-sector radial wheel, and a tactical scan frame).
 
 ## Configuration
 
-Open the **F12 configuration menu** to customize the system to your liking.
-
-Configurable parameters include:
-
-- Scanner range, scanning time, and related detection settings.
-- Shield durability, dimensions, and protection settings.
-- Combat enhancement bonuses.
-- Hydration thresholds and consumption rates.
-- Skill key bindings and other gameplay values.
-
-Tune the system to fit your preferred level of augmentation, from mildly suspicious PMC to walking military procurement violation.
+Open the **F12 configuration menu** to customize scanner parameters, outline width, occluded hatch opacity, faction colors, unified shield arc angle/scale/durability/armor class, overdrive bonuses, resource thresholds, HUD scale, and key bindings.
 
 ## Technical Information
 
-- **Target:** SPT 4.1.6
-- **Framework:** BepInEx client-side plugin
-- **Fika:** Compatible
+- **Target:** SPT 5.0 (BepInEx 6 + IL2CPP + Unity 6 / `net10.0`)
+- **Framework:** BepInEx 6 IL2CPP client-side plugin
 - **Server modifications:** None
 - **Profile/save modifications:** None
-
-The entire skill system runs on the client. No server-side installation or save-file changes are required.
 
 ---
 
 **T-800 — The T stands for Tushonka.**
-
-Powered by food. Cooled by water. Questionably human.
 
 *Hasta la vista, hydration.*

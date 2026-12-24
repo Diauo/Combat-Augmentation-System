@@ -60,11 +60,14 @@ internal static class TargetService
         if (players == null)
             return;
 
-        foreach (var person in players)
+        int count = players.Count;
+        for (int i = 0; i < count; i++)
         {
             try
             {
-                if (person is not Player player || player == null || player.IsYourPlayer)
+                var person = players[i];
+                var player = Il2CppCompat.TryCast<Player>(person);
+                if (player == null || player.IsYourPlayer || Il2CppCompat.Same(player, self))
                     continue;
 
                 if (!(player.HealthController?.IsAlive ?? false))
@@ -100,6 +103,9 @@ internal static class TargetService
             WildSpawnType role = player.Profile.Info.Settings.Role;
             switch (role)
             {
+                case WildSpawnType.pmcBEAR:
+                case WildSpawnType.pmcUSEC:
+                    return TargetKind.Pmc;
                 case WildSpawnType.assault:
                 case WildSpawnType.marksman:
                 case WildSpawnType.cursedAssault:

@@ -6,28 +6,36 @@ namespace CombatAugmentationSystem.Client.Skills;
 
 /// <summary>
 /// 技能公共底座：能量消耗 / 冷却（含水分加速）/ 状态文本 / 激活与生命周期流程。
-/// 子类实现 OnActivate（返回 false = 拒绝且不消耗资源）与可选的生效阶段钩子。
 /// </summary>
 public abstract class SkillBase : ISkill
 {
     private readonly RaidManager _raid;
     private readonly string _nameZh;
     private readonly string _nameEn;
+    private readonly string _descZh;
+    private readonly string _descEn;
 
     /// <summary>冷却加速开关：技能冷却中按技能键 = 切换；全技能共享，缺水/无冷却时自动解除。</summary>
     internal static bool CooldownBoostActive;
 
-    protected SkillBase(RaidManager raid, string id, string nameZh, string nameEn)
+    protected SkillBase(RaidManager raid, string id, string code, string nameZh, string nameEn, string descZh, string descEn)
     {
         _raid = raid;
         Id = id;
+        Code = code;
         _nameZh = nameZh;
         _nameEn = nameEn;
+        _descZh = descZh;
+        _descEn = descEn;
     }
 
     public string Id { get; }
 
+    public string Code { get; }
+
     public string DisplayName => Loc.T(_nameZh, _nameEn);
+
+    public string Description => Loc.T(_descZh, _descEn);
 
     public bool Ready => !IsActive && CooldownRemaining <= 0f;
 
@@ -39,6 +47,8 @@ public abstract class SkillBase : ISkill
 
     public bool IsBurning { get; private set; }
 
+    public bool IsDehydratedCooldown { get; private set; }
+
     /// <summary>冷却总时长（秒）。</summary>
     public abstract float CooldownTotal { get; }
 
@@ -47,10 +57,10 @@ public abstract class SkillBase : ISkill
         get
         {
             if (IsActive)
-                return $"{Loc.T("生效中", "Active")} {ActiveRemaining:0.0}s";
+                return $"{Loc.T("生效中", "ACTIVE")} {ActiveRemaining:0.0}s";
             if (CooldownRemaining > 0f)
-                return $"{Loc.T("冷却", "Cooldown")} {CooldownRemaining:0}s";
-            return Loc.T("就绪", "Ready");
+                return $"{Loc.T("冷却", "CD")} {CooldownRemaining:0}s";
+            return Loc.T("就绪", "READY");
         }
     }
 
@@ -97,7 +107,6 @@ public abstract class SkillBase : ISkill
                 }
             }
 
-            // 低能量封锁：能量 ≤ 阈值时任何技能都无法使用
             float lockout = RzConfig.EnergyLockout.Value;
             if (health != null && energy <= lockout)
             {
@@ -123,7 +132,7 @@ public abstract class SkillBase : ISkill
         {
             float cost = EnergyCostValue;
             if (cost > 0f)
-                health.ChangeEnergy(-cost);
+                health.ChangeEnergy(-cost, null!);
         }
 
         if (HasActivePhase)
@@ -163,9 +172,14 @@ public abstract class SkillBase : ISkill
         }
 
         if (CooldownRemaining > 0f)
+        {
             TickCooldown(deltaTime);
+        }
         else
+        {
             IsBurning = false;
+            IsDehydratedCooldown = false;
+        }
     }
 
     /// <summary>提前结束生效阶段（例如护盾破碎），进入冷却。</summary>
@@ -212,22 +226,21 @@ public abstract class SkillBase : ISkill
         float speed;
         float drain = 0f;
         bool boosted = false;
+        bool dehydrated = false;
 
         if (hydration <= threshold)
         {
-            // 缺水冷却：不消耗水分，耗时 ×2（速度 ×0.5）
             speed = 0.5f;
+            dehydrated = true;
         }
         else if (CooldownBoostActive)
         {
-            // 加速冷却：×倍率（默认 3），每个冷却中的技能各自扣水
             speed = Mathf.Max(1f, RzConfig.BoostSpeedMult.Value);
             drain = Mathf.Max(0f, RzConfig.BoostWaterDrain.Value);
             boosted = true;
         }
         else
         {
-            // 默认冷却：×1，每个冷却中的技能各自扣水
             speed = 1f;
             drain = Mathf.Max(0f, RzConfig.CooldownWaterDrain.Value);
         }
@@ -236,7 +249,7 @@ public abstract class SkillBase : ISkill
         {
             try
             {
-                hc.ChangeHydration(-drain * deltaTime);
+                hc.ChangeHydration(-drain * deltaTime, null!);
             }
             catch
             {
@@ -244,11 +257,13 @@ public abstract class SkillBase : ISkill
         }
 
         IsBurning = boosted;
+        IsDehydratedCooldown = dehydrated;
         CooldownRemaining -= deltaTime * speed;
         if (CooldownRemaining <= 0f)
         {
             CooldownRemaining = 0f;
             IsBurning = false;
+            IsDehydratedCooldown = false;
         }
     }
 
@@ -271,6 +286,7 @@ public abstract class SkillBase : ISkill
     {
         ActiveRemaining = 0f;
         IsBurning = false;
+        IsDehydratedCooldown = false;
         CooldownRemaining = 0f;
     }
 }

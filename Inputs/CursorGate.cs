@@ -4,9 +4,8 @@ using UnityEngine.EventSystems;
 namespace CombatAugmentationSystem.Client.Inputs;
 
 /// <summary>
-/// 轮盘期间的光标 / UI 管理（FieldKit 同款做法 + 每帧重断言）：
-///  · 光标解锁 + 可见 + 软件光标纹理 —— 游戏会持续把光标锁回去，
-///    因此必须每帧 Maintain() 反复压回自由态（只在打开时设置一次会被覆盖）；
+/// 轮盘期间的光标 / UI 管理：
+///  · 光标解锁 + 可见 + 塔科夫风格战术准星软件光标；
 ///  · 临时禁用游戏 EventSystem，防止点选被游戏 UI 抢走；
 ///  · 关闭时逐项恢复原状。
 /// </summary>
@@ -33,7 +32,6 @@ internal static class CursorGate
         }
         catch
         {
-            // ignore
         }
 
         Maintain();
@@ -56,7 +54,7 @@ internal static class CursorGate
                 _cursorTexture = BuildCursorTexture();
             if (_cursorTexture != null && !_cursorApplied)
             {
-                Cursor.SetCursor(_cursorTexture, Vector2.zero, CursorMode.ForceSoftware);
+                Cursor.SetCursor(_cursorTexture, new Vector2(10f, 10f), CursorMode.ForceSoftware);
                 _cursorApplied = true;
             }
 
@@ -74,7 +72,6 @@ internal static class CursorGate
         }
         catch
         {
-            // fail-open: 光标操作失败不阻塞轮盘逻辑
         }
     }
 
@@ -105,17 +102,18 @@ internal static class CursorGate
         }
     }
 
-    /// <summary>程序生成准星式软件光标（环 + 十字 + 中心点）。</summary>
+    /// <summary>程序生成塔科夫战术风准星光标（沙金色环 + 细十字 + 中心点）。</summary>
     private static Texture2D? BuildCursorTexture()
     {
         try
         {
-            const int size = 16;
+            const int size = 21;
             const float center = (size - 1) * 0.5f;
             var pixels = new Color32[size * size];
             var clear = new Color32(0, 0, 0, 0);
-            var bright = new Color32(90, 220, 255, 255);
-            var dim = new Color32(18, 22, 28, 200);
+            var ink = new Color32(214, 211, 197, 255);      // Tarkov warm bone-white
+            var accent = new Color32(189, 180, 147, 240);   // Tarkov tactical tan
+            var outline = new Color32(14, 17, 15, 210);     // Dark charcoal contrast
 
             for (int i = 0; i < pixels.Length; i++)
                 pixels[i] = clear;
@@ -127,22 +125,19 @@ internal static class CursorGate
                     float dx = x - center;
                     float dy = y - center;
                     float d = Mathf.Sqrt(dx * dx + dy * dy);
-                    if (d <= 6.4f)
-                    {
-                        bool ring = d > 4.6f;
-                        bool cross = (Mathf.Abs(dx) <= 0.8f && d <= 5.6f) ||
-                                     (Mathf.Abs(dy) <= 0.8f && d <= 5.6f);
-                        pixels[y * size + x] = (ring || cross) ? bright : dim;
-                    }
-                }
-            }
 
-            for (int y = (int)center - 1; y <= (int)center + 1; y++)
-            {
-                for (int x = (int)center - 1; x <= (int)center + 1; x++)
-                {
-                    if (x >= 0 && x < size && y >= 0 && y < size)
-                        pixels[y * size + x] = bright;
+                    bool ring = d >= 6.2f && d <= 7.8f;
+                    bool ringEdge = (d >= 5.3f && d < 6.2f) || (d > 7.8f && d <= 8.7f);
+                    bool tick = ((Mathf.Abs(dx) <= 0.7f && Mathf.Abs(dy) >= 3.2f && Mathf.Abs(dy) <= 9.2f) ||
+                                 (Mathf.Abs(dy) <= 0.7f && Mathf.Abs(dx) >= 3.2f && Mathf.Abs(dx) <= 9.2f));
+                    bool dot = d <= 1.4f;
+
+                    if (dot)
+                        pixels[y * size + x] = ink;
+                    else if (ring || tick)
+                        pixels[y * size + x] = accent;
+                    else if (ringEdge)
+                        pixels[y * size + x] = outline;
                 }
             }
 
