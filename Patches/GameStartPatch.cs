@@ -16,13 +16,7 @@ public sealed class GameStartPatch : ModulePatch
     [PatchPostfix]
     private static void Postfix(GameWorld __instance)
     {
-        if (__instance == null || __instance.gameObject == null)
-            return;
-
-        if (__instance.gameObject.GetComponent<RaidManager>() != null)
-            return;
-
-        Plugin.Log.LogInfo("[CAS] Game started — attaching RaidManager");
-        __instance.gameObject.AddComponent<RaidManager>();
+        if (__instance != null)
+            RaidManager.SyncWorld(__instance);
     }
 }

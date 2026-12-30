@@ -1,12 +1,10 @@
 using System;
-using Comfort.Common;
 using EFT;
 using Il2CppInterop.Runtime.Attributes;
 using CombatAugmentationSystem.Client.Inputs;
 using CombatAugmentationSystem.Client.Skills;
 using CombatAugmentationSystem.Client.Visuals;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace CombatAugmentationSystem.Client.Core;
 
@@ -56,18 +54,41 @@ public sealed class RaidManager : MonoBehaviour
         [HideFromIl2Cpp] get => _wheel;
     }
 
+    // Both entry points run on the Unity thread. A hideout object can outlive its world.
+    [HideFromIl2Cpp]
+    internal static void SyncWorld(GameWorld? world)
+    {
+        if (Instance != null)
+        {
+            if (world != null && Il2CppCompat.Same(Instance.World, world))
+                return;
+
+            Instance.Retire();
+        }
+
+        if (world == null || world.MainPlayer == null)
+            return;
+
+        var owner = world.gameObject;
+        if (owner != null && owner.GetComponent<RaidManager>() == null)
+            owner.AddComponent<RaidManager>();
+    }
+
     private void Awake()
     {
-        if (Instance != null && !Il2CppCompat.Same(Instance, this))
+        var world = GetComponent<GameWorld>();
+        if (world == null || (Instance != null && !Il2CppCompat.Same(Instance, this)))
         {
-            Plugin.Log.LogWarning("[CAS] duplicate RaidManager destroyed");
+            // A rejected component never owned the cursor, camera cache or keyboard hook.
+            _cleaned = true;
             Destroy(this);
             return;
         }
 
+        World = world;
         Instance = this;
         CameraResolver.Reset();
-        TryBind();
+        MainPlayer = World.MainPlayer;
 
         _outline = new ScanOutlineService();
         _scan = new ScanSkill(this, _outline);
@@ -77,34 +98,26 @@ public sealed class RaidManager : MonoBehaviour
         _wheel = new WheelInputController(this);
         _overlay = new OverlayService(this);
 
-        _onWorldDispose = HandleWorldDispose;
+        _onWorldDispose = Retire;
         GameWorld.OnDispose += _onWorldDispose;
 
         _onPreCull = (Camera.CameraCallback)(Action<Camera>)HandleCameraPreCull;
         Camera.onPreCull += _onPreCull;
 
-        Plugin.Log.LogInfo("[CAS] RaidManager attached");
-    }
-
-    [HideFromIl2Cpp]
-    private void TryBind()
-    {
-        if (!Singleton<GameWorld>.Instantiated)
-            return;
-
-        World = Singleton<GameWorld>.Instance;
-        if (World != null)
-            MainPlayer = World.MainPlayer;
+        Plugin.Log.LogInfo($"[CAS] RaidManager attached ({World.LocationId}), camera hook registered");
     }
 
     private void Update()
     {
-        if (World == null || MainPlayer == null)
+        if (_cleaned || World == null)
+            return;
+
+        if (MainPlayer == null)
         {
             if (Time.unscaledTime >= _nextRefCheck)
             {
                 _nextRefCheck = Time.unscaledTime + 1f;
-                TryBind();
+                MainPlayer = World.MainPlayer;
             }
 
             return;
@@ -124,7 +137,7 @@ public sealed class RaidManager : MonoBehaviour
 
     private void FixedUpdate()
     {
-        if (World == null || MainPlayer == null)
+        if (_cleaned || World == null || MainPlayer == null)
             return;
 
         // 物理步同步护盾位姿，保证弹道射线检测精准
@@ -133,7 +146,7 @@ public sealed class RaidManager : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (World == null || MainPlayer == null)
+        if (_cleaned || World == null || MainPlayer == null)
             return;
 
         MaintainCursor();
@@ -254,9 +267,14 @@ public sealed class RaidManager : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void HandleWorldDispose()
+    private void Retire()
     {
+        if (_cleaned)
+            return;
+
+        // Destroy is deferred. Release ownership and callbacks before another world starts.
         Cleanup();
+        Destroy(this);
     }
 
     [HideFromIl2Cpp]
@@ -265,6 +283,23 @@ public sealed class RaidManager : MonoBehaviour
         if (_cleaned)
             return;
         _cleaned = true;
+
+        if (Il2CppCompat.Same(Instance, this))
+            Instance = null;
+
+        if (_onWorldDispose != null)
+        {
+            try
+            {
+                GameWorld.OnDispose -= _onWorldDispose;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[CAS] world hook removal failed: {ex.Message}");
+            }
+
+            _onWorldDispose = null;
+        }
 
         if (_onPreCull != null)
         {
@@ -347,28 +382,8 @@ public sealed class RaidManager : MonoBehaviour
 
         CapsLockHook.Uninstall();
         CameraResolver.Reset();
+        Plugin.Log.LogInfo("[CAS] RaidManager released");
     }
 
-    private void OnDestroy()
-    {
-        if (_onWorldDispose != null)
-        {
-            try
-            {
-                GameWorld.OnDispose -= _onWorldDispose;
-            }
-            catch
-            {
-            }
-
-            _onWorldDispose = null;
-        }
-
-        Cleanup();
-
-        if (Instance != null && Il2CppCompat.Same(Instance, this))
-            Instance = null;
-
-        Plugin.Log.LogInfo("[CAS] RaidManager destroyed");
-    }
+    private void OnDestroy() => Cleanup();
 }

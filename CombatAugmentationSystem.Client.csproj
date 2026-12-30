@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>CombatAugmentationSystem</AssemblyName>
     <RootNamespace>CombatAugmentationSystem.Client</RootNamespace>
-    <Version>2.0.2</Version>
+    <Version>2.3.4</Version>
     <Deterministic>true</Deterministic>
     <DebugType>portable</DebugType>
     <SptDir Condition="'$(SptDir)' == ''">E:\Games\SPT_EFT_5.0</SptDir>

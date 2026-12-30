@@ -17,6 +17,9 @@ internal static class RzConfig
     private const string SecScan = "4. Scan | 扫描";
     private const string SecShield = "5. Shield | 立场盾";
     private const string SecBoost = "6. Overdrive | 超频";
+    private const string SecBar = "7. Skill Bar | 技能栏";
+    private const string SecLoot = "8. Loot Scan | 物品扫描";
+    private const string SecTiers = "9. Loot Colors | 物品价值配色";
 
     internal static void Bind(ConfigFile config)
     {
@@ -57,6 +60,9 @@ internal static class RzConfig
             "Only applies when the skill key is CapsLock: swallows its toggle while the game is focused.");
 
         // ── 扫描仪 ───────────────────────────────────────────
+        ScanExcludeFriendlyAI = config.Bind(SecScan, "Skip Allied AI | 排除友好AI", true,
+            "排除游戏明确认定的盟友和跟随者，不按阵营猜测。Fika 队员、同队成员和 VisitAPI 随行队员始终排除。\n" +
+            "Ignore confirmed AI allies and followers, not whole factions. Squad members, Fika teammates and VisitAPI escorts are always excluded.");
         ScanBoxSize = config.Bind(SecScan,
             "Scan Box Size (%H) | 扫描框大小（屏高%）",
             45f,
@@ -130,7 +136,8 @@ internal static class RzConfig
         ScanMarkDuration = config.Bind(SecScan,
             "Mark Duration (s) | 标记持续（秒）",
             15f,
-            new ConfigDescription("离开扫描框后的标记存留时间（在框内不倒数）。\nMark lifetime after leaving the box (countdown is frozen while inside).",
+            new ConfigDescription("人形和物品完成扫描后，只有离开扫描框才倒计时。回到框内暂停计时，保留剩余时长。\n" +
+                "Completed human and loot marks count down only outside the scan frame. Returning pauses the remaining time.",
                 new AcceptableValueRange<float>(1f, 120f)));
 
         ScanEnergyDrain = config.Bind(SecScan,
@@ -183,6 +190,54 @@ internal static class RzConfig
             "Boss Marker Color | Boss 标记颜色",
             new Color(0.92f, 0.22f, 0.85f),
             "Boss 描边与头顶标记颜色（RGBA）。\nBoss outline and marker colour.");
+
+        // ── 物品扫描：与人形进程、计数和描边完全分离 ──────────
+        LootEnabled = config.Bind(SecLoot, "Enable Loot Scan | 启用物品扫描", true,
+            "与人形同时扫描，按已知总价从高到低逐件成像。物品不占人形进程。\n" +
+            "Scan loot alongside hostiles, one stack at a time, highest known total first. No human slots used.");
+        LootContainers = config.Bind(SecLoot, "Include Containers | 扫描固定容器内物品", false,
+            "额外扫描固定容器的第一层物品，每个容器只标最贵的匹配堆叠。不扫描尸体或人物背包。\n" +
+            "Also show the highest-value matching stack directly inside each static container. No bodies or player inventories.");
+        LootRange = config.Bind(SecLoot, "Range (m) | 物品扫描距离（米）", 30f,
+            new ConfigDescription("包括墙后物品，独立于人形扫描距离。\nIndependent loot range, including items behind cover.",
+                new AcceptableValueRange<float>(1f, 100f)));
+        LootScanTime = config.Bind(SecLoot, "Scan Time (s) | 单件成像时间（秒）", 0.4f,
+            new ConfigDescription("每件物品获得报价后所需的扫描时间；隔墙时按扫描设置中的遮挡加成延长。\n" +
+                "Time per priced stack. Cover applies the scanner's Occluded Time Penalty.",
+                new AcceptableValueRange<float>(0.05f, 3f)));
+        LootMaxLabels = config.Bind(SecLoot, "Max Labels | 物品标记上限", 6,
+            new ConfigDescription("优先显示总价高的物品，自动避让人形标记。\nPrefer higher stack values. Labels yield to hostiles.",
+                new AcceptableValueRange<int>(1, 16)));
+        LootInclude = config.Bind(SecLoot, "Include Types or IDs | 包含类型或模板ID", "",
+            "逗号分隔，留空不限。支持父类名称或ID、物品模板ID，例如 Key,Electronics,Meds,Ammo。\n" +
+            "Comma-separated ancestor names/IDs or template IDs, e.g. Key,Electronics,Meds,Ammo. Empty allows all.");
+        LootExclude = config.Bind(SecLoot, "Exclude Types or IDs | 排除类型或模板ID", "",
+            "格式同包含列表，排除优先。例如 Keycard,AmmoBox。\nSame syntax as Include. Exclusion wins, e.g. Keycard,AmmoBox.");
+        LootMinValue = config.Bind(SecLoot, "Min Stack Value (RUB) | 最低堆叠总价（卢布）", 10000,
+            new ConfigDescription("跳蚤市场均价 × 数量，含下限。0 不限。\nFlea average times stack size, inclusive. Zero disables the floor.",
+                new AcceptableValueRange<int>(0, 100000000)));
+        LootMaxValue = config.Bind(SecLoot, "Max Stack Value (RUB) | 最高堆叠总价（卢布）", 0,
+            new ConfigDescription("含上限。0 不限。无有效报价的物品不显示。\nInclusive ceiling, zero for unlimited. Unpriced items are hidden.",
+                new AcceptableValueRange<int>(0, 100000000)));
+
+        LootProgressColor = config.Bind(SecTiers, "Scan Progress Color | 物品扫描进度颜色",
+            new Color(0.78f, 0.62f, 1f, 1f),
+            "物品成像时的圆环、百分比与遮挡提示颜色，独立于人形进度和价值底色。\n" +
+            "Loot scan ring, percentage and cover indicator. Independent of human markers and value tiers.");
+        LootOpacity = config.Bind(SecTiers, "Background Opacity | 背景不透明度", 0.60f,
+            new ConfigDescription("只调整物品底色，乘以分级颜色自身的透明通道。\nOnly the panel background. Multiplies each tier's alpha.",
+                new AcceptableValueRange<float>(0f, 1f)));
+        var threshold = new ConfigDescription("按堆叠总价（卢布）分级，含下限。三个门槛自动按从小到大计算。\n" +
+            "Inclusive stack value in RUB. Thresholds are evaluated in ascending order.",
+            new AcceptableValueRange<int>(0, 100000000));
+        LootTier2 = config.Bind(SecTiers, "Tier 2 (RUB) | 二档起价（卢布）", 30000, threshold);
+        LootTier3 = config.Bind(SecTiers, "Tier 3 (RUB) | 三档起价（卢布）", 80000, threshold);
+        LootTier4 = config.Bind(SecTiers, "Tier 4 (RUB) | 四档起价（卢布）", 200000, threshold);
+        const string tint = "该价值档位的标签背景色（RGBA）。\nLoot label background for this value tier (RGBA).";
+        LootColor1 = config.Bind(SecTiers, "Tier 1 Color | 一档底色", new Color(0.10f, 0.22f, 0.33f), tint);
+        LootColor2 = config.Bind(SecTiers, "Tier 2 Color | 二档底色", new Color(0.02f, 0.42f, 0.24f), tint);
+        LootColor3 = config.Bind(SecTiers, "Tier 3 Color | 三档底色", new Color(0.43f, 0.19f, 0.65f), tint);
+        LootColor4 = config.Bind(SecTiers, "Tier 4 Color | 四档底色", new Color(0.72f, 0.40f, 0.04f), tint);
 
         // ── 资源 ─────────────────────────────────────────────
         EnergyCostEnabled = config.Bind(SecResources,
@@ -349,13 +404,52 @@ internal static class RzConfig
             "Endurance,Vitality,StressResistance,RecoilControl,AimMaster,Health,MagDrills,DrawMaster,TroubleShooting,Strength,CovertMovement",
             "生效期间强化的技能列表（英文名，逗号分隔；游戏 ESkillId 名）。\n" +
             "Skills boosted while active (comma-separated ESkillId names).");
+
+        // ── 底部技能栏 ──────────────────────────────────────
+        BarEnabled = config.Bind(SecBar, "Show Skill Bar | 显示技能栏", true,
+            "控制屏幕下方技能栏。关闭后仍可使用轮盘、技能和扫描标记。\n" +
+            "Show the bottom skill bar. The wheel, skills and scan markers work independently.");
+        BarAutoHide = config.Bind(SecBar, "Auto Hide | 自动隐藏", true,
+            "状态不变时自动隐藏。任意技能冷却中或按住技能键时保持显示。\n" +
+            "Hide the idle bar. Any cooldown or holding the skill key keeps it visible.");
+        BarHideDelay = config.Bind(SecBar, "Hide Delay (s) | 隐藏延迟（秒）", 3f,
+            new ConfigDescription(
+                "技能状态变化、最后一个冷却结束或松开技能键后，继续显示的秒数。\n" +
+                "Seconds to stay visible after a status change, the last cooldown or releasing the skill key.",
+                new AcceptableValueRange<float>(0.5f, 30f)));
+        BarHideForSubtitles = config.Bind(SecBar, "Hide During Subtitles | 有字幕时隐藏", true,
+            "字幕显示时让出位置，冷却期间也生效。按住技能键可临时查看。此选项独立于自动隐藏。\n" +
+            "Make room for subtitles even during cooldowns. Hold the skill key to peek. Independent of Auto Hide.");
+        BarShowScan = config.Bind(SecBar, "Scanner Card | 扫描卡片", true,
+            "在技能栏显示扫描仪。\nShow the scanner on the skill bar.");
+        BarShowShield = config.Bind(SecBar, "Shield Card | 立场盾卡片", true,
+            "在技能栏显示立场盾。\nShow the shield on the skill bar.");
+        BarShowBoost = config.Bind(SecBar, "Overdrive Card | 超频卡片", true,
+            "在技能栏显示超频。\nShow overdrive on the skill bar.");
+        BarShowHeader = config.Bind(SecBar, "Status Header | 顶部状态提示", true,
+            "显示技能栏上方的操作提示、耐久和资源警告。\nShow controls, durability and resource warnings above the cards.");
+        BarShowKeycap = config.Bind(SecBar, "Key Badge | 按键角标", true,
+            "在选中的技能卡片上显示技能键。\nShow the key badge on the selected card.");
+        BarShowProgress = config.Bind(SecBar, "Progress Bars | 进度条", true,
+            "显示卡片底部的耐久和冷却进度条。\nShow durability and cooldown bars along the bottom of each card.");
     }
 
     internal static ConfigEntry<bool> DebugLog = null!;
     internal static ConfigEntry<float> HudScale = null!;
+    internal static ConfigEntry<bool> BarEnabled = null!;
+    internal static ConfigEntry<bool> BarAutoHide = null!;
+    internal static ConfigEntry<float> BarHideDelay = null!;
+    internal static ConfigEntry<bool> BarHideForSubtitles = null!;
+    internal static ConfigEntry<bool> BarShowScan = null!;
+    internal static ConfigEntry<bool> BarShowShield = null!;
+    internal static ConfigEntry<bool> BarShowBoost = null!;
+    internal static ConfigEntry<bool> BarShowHeader = null!;
+    internal static ConfigEntry<bool> BarShowKeycap = null!;
+    internal static ConfigEntry<bool> BarShowProgress = null!;
     internal static ConfigEntry<KeyCode> SkillKey = null!;
     internal static ConfigEntry<int> WheelHoldMs = null!;
     internal static ConfigEntry<bool> SwallowCapsToggle = null!;
+    internal static ConfigEntry<bool> ScanExcludeFriendlyAI = null!;
     internal static ConfigEntry<float> ScanBoxSize = null!;
     internal static ConfigEntry<float> ScanBoxAspect = null!;
     internal static ConfigEntry<float> ScanBaseTime = null!;
@@ -377,6 +471,19 @@ internal static class RzConfig
     internal static ConfigEntry<Color> PmcChamColor = null!;
     internal static ConfigEntry<Color> ScavChamColor = null!;
     internal static ConfigEntry<Color> BossChamColor = null!;
+    internal static ConfigEntry<bool> LootEnabled = null!;
+    internal static ConfigEntry<bool> LootContainers = null!;
+    internal static ConfigEntry<float> LootRange = null!;
+    internal static ConfigEntry<float> LootScanTime = null!;
+    internal static ConfigEntry<Color> LootProgressColor = null!;
+    internal static ConfigEntry<float> LootOpacity = null!;
+    internal static ConfigEntry<int> LootTier2 = null!, LootTier3 = null!, LootTier4 = null!;
+    internal static ConfigEntry<Color> LootColor1 = null!, LootColor2 = null!, LootColor3 = null!, LootColor4 = null!;
+    internal static ConfigEntry<int> LootMaxLabels = null!;
+    internal static ConfigEntry<string> LootInclude = null!;
+    internal static ConfigEntry<string> LootExclude = null!;
+    internal static ConfigEntry<int> LootMinValue = null!;
+    internal static ConfigEntry<int> LootMaxValue = null!;
     internal static ConfigEntry<bool> EnergyCostEnabled = null!;
     internal static ConfigEntry<float> WaterThreshold = null!;
     internal static ConfigEntry<float> CooldownWaterDrain = null!;

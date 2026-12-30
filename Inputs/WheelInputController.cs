@@ -48,6 +48,9 @@ internal sealed class WheelInputController
 
     internal bool IsOpen => _phase == Phase.Open;
 
+    // 从按下到松开都允许查看技能栏，包括长按判定前和点击选中后。
+    internal bool SkillKeyHeld { get; private set; }
+
     internal float OpenElapsed => IsOpen ? Mathf.Max(0f, Time.unscaledTime - _openTime) : 0f;
 
     internal int HighlightedIndex => _highlighted;
@@ -88,9 +91,11 @@ internal sealed class WheelInputController
 
             _phase = Phase.Idle;
             _awaitRelease = false;
+            SkillKeyHeld = false;
             return;
         }
 
+        SkillKeyHeld = keyHeld;
         if (_awaitRelease)
         {
             if (!keyHeld)
@@ -182,6 +187,7 @@ internal sealed class WheelInputController
 
         _phase = Phase.Idle;
         _awaitRelease = false;
+        SkillKeyHeld = false;
     }
 
     private void TriggerSelected()

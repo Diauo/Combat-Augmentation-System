@@ -70,7 +70,7 @@ internal static class TargetService
                 if (player == null || player.IsYourPlayer || Il2CppCompat.Same(player, self))
                     continue;
 
-                if (!(player.HealthController?.IsAlive ?? false))
+                if (!(player.HealthController?.IsAlive ?? false) || FriendlyTargets.IsFriendly(self, player))
                     continue;
 
                 result.Add(new ScannedTarget

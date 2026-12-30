@@ -1,5 +1,47 @@
 # Changelog
 
+## [2.3.4] - 2026-12-29 (SPT 5.0)
+
+- Corrected the winding of all 14 shield collision triangles. The one-sided collider now faces incoming projectiles rather than the player.
+- Temporarily ignore contact between the owner's departing hand grenade and the shield only. Restore contact on clearance, first bounce, timeout, reuse or shield shutdown. No layer-wide exemptions or changes to fuses and damage.
+- Resolve shots by raid identity, player bridge or exact held item rather than proximity to the shooter. Debug logging now includes weapon and ammo template IDs for shots that reach the shield check.
+
+## [2.3.3] - 2026-12-29 (SPT 5.0)
+
+- Fixed missing enemy outlines after leaving the hideout or switching worlds. Each world now owns a fresh scanner camera callback and shield registration, even when Unity delays destroying the previous manager.
+
+## [2.3.2] - 2026-12-29 (SPT 5.0)
+
+- Completed loot labels now stay visible beyond the scan frame. Loot and human marks share **4. Scan → Mark Duration** (15 seconds by default). Looking back pauses each timer without requiring another scan.
+- The scanner checks the original stack in loose loot and containers. Pickups, replacement items and filtered stacks lose their marks. Unfinished scans still reset on leaving the frame.
+
+## [2.3.1] - 2026-12-28 (SPT 5.0)
+
+- Added a separate violet ring, percentage and cover indicator for the item currently being scanned. Its progress follows the actual scan timer, including interruptions and resumes. A free frame corner is used when another marker is in the way.
+- Added **9. Loot Colors → Scan Progress Color**. Completed item labels and human scan colors are unchanged.
+
+## [2.3.0] - 2026-12-28 (SPT 5.0)
+
+- Human and loot scans now run concurrently. An independent worker scans the highest known stack value first, with separate range and time settings and the shared occlusion penalty. No loot marker appears until the scan finishes.
+- Replaced generic loot prefixes with localized direct handbook categories. Added **9. Loot Colors** for four price tiers, configurable colors, thresholds and background opacity.
+- Excluded Fika group members, squadmates and VisitAPI escorts before human target selection. **4. Scan → Skip Allied AI** also excludes confirmed allies and followers by default.
+
+## [2.2.0] - 2026-12-28 (SPT 5.0)
+
+- Added loot detection to the scanner. Human targets pre-empt loot discovery and labels, retaining all scan slots, counts and outline effects.
+- Added blue diamond labels with localized item names, stack values from the current SPT Ragfair average, and distance. Requests are rate-limited and cached per raid.
+- Added **8. Loot Scan** to F12 and the config file: type/template allow and deny lists, stack value bounds, range, label cap and optional static container contents.
+
+## [2.1.1] - 2026-12-27 (SPT 5.0)
+
+- Shortened the English shield label to **SHIELD** on the skill bar, wheel sector and center title to prevent overflow.
+
+## [2.1.0] - 2026-12-27 (SPT 5.0)
+
+- The bottom skill bar hides after 3 seconds of inactivity by default. A change in scan count, shield durability or skill status wakes it. The last cooldown to finish starts a fresh delay.
+- Game subtitles temporarily hide the bar. Hold the configured skill key to see it immediately, even before the wheel opens.
+- Added **7. Skill Bar** to F12 with separate toggles for auto-hide, subtitles, each card, the header, the key badge and progress bars. The delay is adjustable from 0.5 to 30 seconds.
+
 ## [2.0.2] - 2026-12-24 (SPT 5.0)
 
 - Renamed the scanner frame to **T-800 Tactical Scanner** / **T-800 战术扫描仪**.

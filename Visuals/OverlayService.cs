@@ -17,7 +17,7 @@ namespace CombatAugmentationSystem.Client.Visuals;
 ///  3. 战术扫描框与世界目标标牌（随 FOV 角度锁定的四角光学括号、锁定环形进度、阵营倒三角 + 距离 + [OCC] 遮挡标识）。
 /// 显示门控：仅在【战局内 + 活着 + 可操作】时显示。
 /// </summary>
-public sealed class OverlayService : IDisposable
+public sealed partial class OverlayService : IDisposable
 {
     private const int MaxMarkerPool = 24;
     private const float WheelRadius = 154f;
@@ -33,7 +33,12 @@ public sealed class OverlayService : IDisposable
     private bool _updateErrorLogged;
 
     // ── 1. 底部 3 槽战术模块坞 ───────────────────────────────
+    private const float CardWidth = 114f;
+    private const float CardGap = 6f;
+    private readonly SkillBarVisibility _barVisibility = new();
+    private SkillBarLayout? _appliedLayout;
     private RectTransform? _dockRoot;
+    private RectTransform? _dockHeader;
     private TextMeshProUGUI? _dockHeaderLeft;
     private TextMeshProUGUI? _dockHeaderRight;
     private readonly SlotCard[] _slotCards = new SlotCard[3];
@@ -121,7 +126,7 @@ public sealed class OverlayService : IDisposable
             ApplyHudScale();
             _cam = CameraResolver.Resolve();
 
-            UpdateDock();
+            UpdateDock(Time.unscaledTime);
             UpdateWheel();
             UpdateScanOverlay();
         }
@@ -199,34 +204,59 @@ public sealed class OverlayService : IDisposable
 
     // ── 1. 底部 3 槽战术模块坞更新 ───────────────────────────
 
-    private void UpdateDock()
+    private void UpdateDock(float now)
     {
         var wheel = _raid.Wheel;
         var skills = wheel.Skills;
         if (skills.Count == 0 || _dockRoot == null)
             return;
 
-        ReadResources(out float energy, out float hydration, out bool hasRes);
+        var layout = new SkillBarLayout(RzConfig.BarShowScan.Value, RzConfig.BarShowShield.Value,
+            RzConfig.BarShowBoost.Value, RzConfig.BarShowHeader.Value, RzConfig.BarShowKeycap.Value,
+            RzConfig.BarShowProgress.Value);
+        var options = new SkillBarOptions(RzConfig.BarEnabled.Value, layout, RzConfig.BarAutoHide.Value,
+            RzConfig.BarHideDelay.Value, RzConfig.BarHideForSubtitles.Value);
+
+        ReadResources(out float energy, out _, out bool hasRes);
         bool lowEnergy = hasRes && RzConfig.EnergyCostEnabled.Value && energy <= RzConfig.EnergyLockout.Value;
+        bool anyCooling = false;
         bool anyBurning = false;
         bool anyDehydrated = false;
+        for (int i = 0; i < skills.Count; i++)
+        {
+            anyCooling |= skills[i].CooldownRemaining > 0f;
+            anyBurning |= skills[i].IsBurning;
+            anyDehydrated |= skills[i].IsDehydratedCooldown;
+        }
+
+        bool showShield = (layout.Shield || layout.Header) && _raid.Shield.IsActive;
+        var state = new SkillBarState(wheel.SelectedIndex, (int)RzConfig.SkillKey.Value, lowEnergy,
+            layout.Scan && _raid.Scan.IsActive ? _raid.Scan.MarkedCount : null,
+            showShield ? _raid.Shield.DurabilityLeft : null, showShield ? _raid.Shield.DurabilityMax : null,
+            layout.Boost && _raid.Boost.IsActive, anyCooling, wheel.SkillKeyHeld || wheel.IsOpen);
+        bool visible = _barVisibility.ShouldShow(now, state, options, SubtitleVisibility.IsVisible);
+        var root = _dockRoot.gameObject;
+        if (root.activeSelf != visible)
+            root.SetActive(visible);
+        if (!visible)
+            return;
+
+        if (_appliedLayout != layout)
+            ApplyDockLayout(layout);
 
         string keyText = FormatKeyShort(RzConfig.SkillKey.Value);
-        float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 6.5f);
+        float pulse = 0.5f + 0.5f * Mathf.Sin(now * 6.5f);
 
         for (int i = 0; i < _slotCards.Length && i < skills.Count; i++)
         {
+            if (!layout.ShowsCard(i))
+                continue;
             var skill = skills[i];
             var card = _slotCards[i];
             bool selected = wheel.SelectedIndex == i;
 
-            if (skill.IsBurning)
-                anyBurning = true;
-            if (skill.IsDehydratedCooldown)
-                anyDehydrated = true;
-
-            card.KeycapObj.SetActive(selected);
-            if (selected)
+            card.KeycapObj.SetActive(selected && layout.Keycap);
+            if (selected && layout.Keycap)
                 SetText(card.KeycapText, keyText);
 
             SetText(card.NameLabel, skill.DisplayName);
@@ -270,7 +300,7 @@ public sealed class OverlayService : IDisposable
                 {
                     fillAmount = 1f;
                     barCol = new Color(TarkovHudAssets.ActiveTeal.r, TarkovHudAssets.ActiveTeal.g, TarkovHudAssets.ActiveTeal.b, 0.65f + 0.35f * pulse);
-                    int marked = _raid.Scan.MarkedCount;
+                    int marked = state.MarkedCount ?? 0;
                     statusStr = marked > 0 ? $"{Loc.T("标记", "TGT")} {marked}" : Loc.T("扫描中", "SCAN");
                 }
                 else
@@ -337,6 +367,9 @@ public sealed class OverlayService : IDisposable
         }
 
         // 顶部单行战术遥测标题栏
+        if (!layout.Header)
+            return;
+
         SetText(_dockHeaderLeft!, "T-800 // AUG");
 
         string rightText;
@@ -369,6 +402,32 @@ public sealed class OverlayService : IDisposable
 
         _dockHeaderRight!.color = rightColor;
         SetText(_dockHeaderRight, rightText);
+    }
+
+    private void ApplyDockLayout(SkillBarLayout layout)
+    {
+        int count = layout.CardCount;
+        float step = CardWidth + CardGap;
+        float x = (_slotCards.Length - count) * step * 0.5f;
+        for (int i = 0; i < _slotCards.Length; i++)
+        {
+            var card = _slotCards[i];
+            bool show = layout.ShowsCard(i);
+            card.Root.gameObject.SetActive(show);
+            if (!show)
+                continue;
+
+            card.Root.anchoredPosition = new Vector2(x, 0f);
+            card.BarTrack.gameObject.SetActive(layout.Progress);
+            x += step;
+        }
+
+        // 标题保留整行宽度。只留提示文字时，把它下移到技能栏底部。
+        _dockHeader!.gameObject.SetActive(layout.Header);
+        _dockHeader.anchoredPosition = count == 0
+            ? new Vector2(0f, _dockHeader.sizeDelta.y - _dockRoot!.sizeDelta.y)
+            : Vector2.zero;
+        _appliedLayout = layout;
     }
 
     // ── 2. 塔科夫战术轮盘更新 ────────────────────────────────
@@ -450,7 +509,10 @@ public sealed class OverlayService : IDisposable
         if (focusIdx >= 0 && focusIdx < skills.Count)
         {
             var focused = skills[focusIdx];
-            SetText(_hubTitle!, $"{focused.Code} // {focused.DisplayName}");
+            string title = focused == _raid.Shield && !Loc.IsChinese
+                ? focused.DisplayName
+                : $"{focused.Code} // {focused.DisplayName}";
+            SetText(_hubTitle!, title);
             SetText(_hubDesc!, focused.Description);
         }
 
@@ -487,11 +549,16 @@ public sealed class OverlayService : IDisposable
         if (!active)
         {
             HideAllMarkers();
+            HideLootFrom(0);
+            HideLootProgress();
             return;
         }
 
+        _lootLayout.Clear();
         UpdateScanBoxRect(scan, _cam!);
         UpdateTargetMarkers(scan, _cam!);
+        UpdateLootMarkers(scan, _cam!);
+        UpdateLootProgress(scan, _cam!);
     }
 
     private void UpdateScanBoxRect(ScanSkill scan, Camera cam)
@@ -550,6 +617,14 @@ public sealed class OverlayService : IDisposable
                                : Mathf.Clamp(pos.y, canvas.yMin + 24f, canvas.yMax - 32f);
             marker.Root.anchoredPosition = pos;
 
+            if (scan.LootMarks.Count != 0 || scan.LootProgress.HasValue)
+            {
+                var feet = cam.WorldToViewportPoint(t.Position);
+                float x = canvas.xMin + feet.x * canvas.width;
+                float y = canvas.yMin + feet.y * canvas.height;
+                _lootLayout.ReserveTarget(pos.x, pos.y, x, y);
+            }
+
             Color factionCol = GetFactionColor(t.Kind);
 
             if (showMarked)
@@ -588,23 +663,7 @@ public sealed class OverlayService : IDisposable
                 // 扫描成像中：抗锯齿 360° 环形进度条（通畅=光学青，遮挡=战术琥珀）
                 float ratio = Mathf.Clamp01(t.Progress / Mathf.Max(0.01f, t.Required));
                 Color ringCol = t.Occluded ? TarkovHudAssets.CooldownAmber : TarkovHudAssets.ActiveTeal;
-
-                marker.Chevron.enabled = false;
-                marker.ProgressBg.enabled = true;
-                marker.ProgressRing.enabled = true;
-                marker.ProgressRing.color = ringCol;
-                marker.ProgressRing.fillAmount = ratio;
-
-                marker.DistLabel.enabled = true;
-                marker.DistLabel.color = ringCol;
-                SetText(marker.DistLabel, $"{Mathf.RoundToInt(ratio * 100f)}%");
-
-                marker.SubLabel.enabled = t.Occluded;
-                if (t.Occluded)
-                {
-                    marker.SubLabel.color = TarkovHudAssets.CooldownAmber;
-                    SetText(marker.SubLabel, Loc.T("遮挡", "OCC"));
-                }
+                ShowProgress(marker, ratio, ringCol, t.Occluded ? Loc.T("遮挡", "OCC") : null);
             }
         }
 
@@ -612,6 +671,24 @@ public sealed class OverlayService : IDisposable
         {
             if (_markerPool[i].RootObj.activeSelf)
                 _markerPool[i].RootObj.SetActive(false);
+        }
+    }
+
+    private static void ShowProgress(TargetMarkerView marker, float ratio, Color color, string? caption)
+    {
+        marker.Chevron.enabled = false;
+        marker.ProgressBg.enabled = true;
+        marker.ProgressRing.enabled = true;
+        marker.ProgressRing.color = color;
+        marker.ProgressRing.fillAmount = ratio;
+        marker.DistLabel.enabled = true;
+        marker.DistLabel.color = color;
+        SetText(marker.DistLabel, $"{Mathf.RoundToInt(ratio * 100f)}%");
+        marker.SubLabel.enabled = caption != null;
+        if (caption != null)
+        {
+            marker.SubLabel.color = color;
+            SetText(marker.SubLabel, caption);
         }
     }
 
@@ -693,6 +770,8 @@ public sealed class OverlayService : IDisposable
             return true;
 
         _markerPool.Clear();
+        _lootPool.Clear();
+        _lootProgress = null;
         _allLabels.Clear();
         _appliedFont = null;
         _hudShown = null;
@@ -718,6 +797,9 @@ public sealed class OverlayService : IDisposable
             _hudScaleRoot = CreateRect("HUD_Root", _canvasRect);
             FillRect(_hudScaleRoot);
 
+            // Loot is always below the frame, player markers, skill bar and wheel.
+            _lootRoot = CreateRect("LootMarkers", _hudScaleRoot);
+            FillRect(_lootRoot);
             BuildScanBoxUi(_hudScaleRoot);
             _markersRoot = CreateRect("TargetMarkers", _hudScaleRoot);
             FillRect(_markersRoot);
@@ -737,10 +819,9 @@ public sealed class OverlayService : IDisposable
 
     private void BuildDockUi(RectTransform parent)
     {
-        const float cardW = 114f;
         const float cardH = 48f;
-        const float gap = 6f;
-        float totalW = cardW * 3f + gap * 2f;
+        float totalW = CardWidth * _slotCards.Length + CardGap * (_slotCards.Length - 1);
+        _appliedLayout = null;
 
         _dockRoot = CreateRect("TacticalDock", parent);
         _dockRoot.anchorMin = new Vector2(0.5f, 0f);
@@ -751,6 +832,7 @@ public sealed class OverlayService : IDisposable
 
         // 顶部单行微距遥测条
         var headerBar = CreateRect("HeaderBar", _dockRoot);
+        _dockHeader = headerBar;
         headerBar.anchorMin = new Vector2(0f, 1f);
         headerBar.anchorMax = new Vector2(1f, 1f);
         headerBar.pivot = new Vector2(0.5f, 1f);
@@ -765,14 +847,13 @@ public sealed class OverlayService : IDisposable
 
         Sprite?[] icons = { _assets!.IconScan, _assets.IconShield, _assets.IconOverdrive };
 
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < _slotCards.Length; i++)
         {
             var cardRect = CreateRect($"Slot_{i}", _dockRoot);
             cardRect.anchorMin = new Vector2(0f, 0f);
             cardRect.anchorMax = new Vector2(0f, 0f);
             cardRect.pivot = new Vector2(0f, 0f);
-            cardRect.anchoredPosition = new Vector2(i * (cardW + gap), 0f);
-            cardRect.sizeDelta = new Vector2(cardW, cardH);
+            cardRect.sizeDelta = new Vector2(CardWidth, cardH);
 
             var bg = AddImage(cardRect, TarkovHudAssets.PanelBg, null);
 
@@ -1033,60 +1114,62 @@ public sealed class OverlayService : IDisposable
     private TargetMarkerView GetOrCreateMarker(int index)
     {
         while (_markerPool.Count <= index)
-        {
-            var root = CreateRect($"TargetMarker_{_markerPool.Count}", _markersRoot!);
-            root.anchorMin = root.anchorMax = new Vector2(0.5f, 0.5f);
-            root.sizeDelta = new Vector2(80f, 52f);
-
-            var chevRect = CreateRect("Chevron", root);
-            chevRect.anchorMin = chevRect.anchorMax = new Vector2(0.5f, 0.5f);
-            chevRect.anchoredPosition = new Vector2(0f, 0f);
-            chevRect.sizeDelta = Vector2.one * ScanProjection.ChevronSize;
-            var chev = AddImage(chevRect, TarkovHudAssets.AlertRed, _assets!.IconChevron);
-
-            var ringBgRect = CreateRect("ProgressBg", root);
-            ringBgRect.anchorMin = ringBgRect.anchorMax = new Vector2(0.5f, 0.5f);
-            ringBgRect.anchoredPosition = new Vector2(0f, -12f);
-            ringBgRect.sizeDelta = new Vector2(24f, 24f);
-            var ringBg = AddImage(ringBgRect, new Color32(14, 17, 15, 170), _assets.RingSprite);
-
-            var ringFillRect = CreateRect("ProgressFill", root);
-            ringFillRect.anchorMin = ringFillRect.anchorMax = new Vector2(0.5f, 0.5f);
-            ringFillRect.anchoredPosition = new Vector2(0f, -12f);
-            ringFillRect.sizeDelta = new Vector2(24f, 24f);
-            var ringFill = AddImage(ringFillRect, TarkovHudAssets.ActiveTeal, _assets.RingSprite);
-            ringFill.type = Image.Type.Filled;
-            ringFill.fillMethod = Image.FillMethod.Radial360;
-            ringFill.fillOrigin = (int)Image.Origin360.Top;
-            ringFill.fillClockwise = true;
-
-            var distLbl = CreateText(root, string.Empty, 12f, TarkovHudAssets.Ink, TextAlignmentOptions.Center);
-            distLbl.fontStyle = FontStyles.Bold;
-            distLbl.rectTransform.anchorMin = distLbl.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
-            distLbl.rectTransform.anchoredPosition = new Vector2(0f, 14f);
-            distLbl.rectTransform.sizeDelta = new Vector2(72f, 16f);
-
-            var subLbl = CreateText(root, string.Empty, 9.5f, TarkovHudAssets.CooldownAmber, TextAlignmentOptions.Center);
-            subLbl.fontStyle = FontStyles.Bold;
-            subLbl.rectTransform.anchorMin = subLbl.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
-            subLbl.rectTransform.anchoredPosition = new Vector2(0f, 26f);
-            subLbl.rectTransform.sizeDelta = new Vector2(68f, 14f);
-
-            var view = new TargetMarkerView
-            {
-                RootObj = root.gameObject,
-                Root = root,
-                Chevron = chev,
-                ProgressBg = ringBg,
-                ProgressRing = ringFill,
-                DistLabel = distLbl,
-                SubLabel = subLbl,
-            };
-            view.RootObj.SetActive(false);
-            _markerPool.Add(view);
-        }
-
+            _markerPool.Add(CreateMarkerView($"TargetMarker_{_markerPool.Count}", _markersRoot!));
         return _markerPool[index];
+    }
+
+    private const float RingOffset = 12f;
+
+    private TargetMarkerView CreateMarkerView(string name, RectTransform parent)
+    {
+        var root = CreateRect(name, parent);
+        root.anchorMin = root.anchorMax = new Vector2(0.5f, 0.5f);
+        root.sizeDelta = new Vector2(80f, 52f);
+
+        var chevRect = CreateRect("Chevron", root);
+        chevRect.anchorMin = chevRect.anchorMax = new Vector2(0.5f, 0.5f);
+        chevRect.anchoredPosition = Vector2.zero;
+        chevRect.sizeDelta = Vector2.one * ScanProjection.ChevronSize;
+        var chev = AddImage(chevRect, TarkovHudAssets.AlertRed, _assets!.IconChevron);
+
+        Image Ring(string part, Color tint)
+        {
+            var rect = CreateRect(part, root);
+            rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+            rect.anchoredPosition = new Vector2(0f, -RingOffset);
+            rect.sizeDelta = new Vector2(24f, 24f);
+            return AddImage(rect, tint, _assets.RingSprite);
+        }
+        var ringBg = Ring("ProgressBg", new Color32(14, 17, 15, 170));
+        var ringFill = Ring("ProgressFill", TarkovHudAssets.ActiveTeal);
+        ringFill.type = Image.Type.Filled;
+        ringFill.fillMethod = Image.FillMethod.Radial360;
+        ringFill.fillOrigin = (int)Image.Origin360.Top;
+        ringFill.fillClockwise = true;
+
+        var distLbl = CreateText(root, string.Empty, 12f, TarkovHudAssets.Ink, TextAlignmentOptions.Center);
+        distLbl.fontStyle = FontStyles.Bold;
+        distLbl.rectTransform.anchorMin = distLbl.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+        distLbl.rectTransform.anchoredPosition = new Vector2(0f, 14f);
+        distLbl.rectTransform.sizeDelta = new Vector2(72f, 16f);
+
+        var subLbl = CreateText(root, string.Empty, 9.5f, TarkovHudAssets.CooldownAmber, TextAlignmentOptions.Center);
+        subLbl.fontStyle = FontStyles.Bold;
+        subLbl.rectTransform.anchorMin = subLbl.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+        subLbl.rectTransform.anchoredPosition = new Vector2(0f, 26f);
+        subLbl.rectTransform.sizeDelta = new Vector2(68f, 14f);
+
+        root.gameObject.SetActive(false);
+        return new TargetMarkerView
+        {
+            RootObj = root.gameObject,
+            Root = root,
+            Chevron = chev,
+            ProgressBg = ringBg,
+            ProgressRing = ringFill,
+            DistLabel = distLbl,
+            SubLabel = subLbl,
+        };
     }
 
     // ── UGUI 辅助构造 ────────────────────────────────────────
@@ -1198,12 +1281,16 @@ public sealed class OverlayService : IDisposable
         _canvasRect = null;
         _hudScaleRoot = null;
         _dockRoot = null;
+        _dockHeader = null;
         _wheelRoot = null;
         _wheelRootObj = null;
         _scanBoxRoot = null;
         _scanBoxRect = null;
         _markersRoot = null;
         _markerPool.Clear();
+        _lootRoot = null;
+        _lootPool.Clear();
+        _lootProgress = null;
         _allLabels.Clear();
         _appliedFont = null;
     }

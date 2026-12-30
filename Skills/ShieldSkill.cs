@@ -27,8 +27,7 @@ public sealed class ShieldSkill : SkillBase
     private float _durabilityMax = 1f;
     private float _activeScale = 1f;
 
-    private IObserverToPlayerBridge? _mainBridge;
-    private bool _bridgeResolved;
+    private readonly ShieldThrows _throws = new();
     private Vector3 _lastValidForward = Vector3.forward;
 
     public ShieldSkill(RaidManager raid)
@@ -37,7 +36,7 @@ public sealed class ShieldSkill : SkillBase
             "shield",
             "SHD",
             "立场盾",
-            "AEGIS SHIELD",
+            "SHIELD",
             "部署 1.8m×1.5m 楔形一体化立场盾，提供重型大包络航向角防御与单向射击",
             "Deploy 1.8m x 1.5m integrated wedge barrier with heavy frontal arc defense")
     {
@@ -103,6 +102,7 @@ public sealed class ShieldSkill : SkillBase
 
     protected override void OnActiveTick(float now, float deltaTime)
     {
+        _throws.Tick(Time.time);
         var player = Raid.MainPlayer;
         if (player == null)
             return;
@@ -193,15 +193,20 @@ public sealed class ShieldSkill : SkillBase
 
     protected override void OnEndActive()
     {
+        _throws.Clear();
         _visual.SetVisible(false);
         Plugin.Log.LogInfo("[CAS] shield ended — cooldown started");
     }
 
     internal bool PassThroughArmed => IsActive && _durabilityLeft > 0f;
 
+    internal void OnGrenadeInit(Grenade grenade, bool planted) =>
+        _throws.OnInit(Raid.World, Raid.MainPlayer, _visual.FieldCollider, grenade, planted, Time.time);
+
     public override void Dispose()
     {
         base.Dispose();
+        _throws.Clear();
         _visual.Dispose();
     }
 
@@ -373,86 +378,21 @@ public sealed class ShieldSkill : SkillBase
         }
     }
 
-    internal bool IsOwnerShot(Shot? shot)
+    internal bool IsOwnerShot(Shot shot)
     {
-        var main = Raid.MainPlayer;
-        if (main == null || shot == null)
-            return false;
-
-        try
+        bool owner = ShieldOwner.OwnsShot(Raid.World, Raid.MainPlayer, shot);
+        if (RzConfig.DebugLog.Value && shot != null)
         {
-            if (shot.PlayerRaidId != 0 && shot.PlayerRaidId == main.RaidId)
-                return true;
-
-            var mainBridge = ResolveMainBridge(main);
-            if (mainBridge != null && shot.Player != null && Il2CppCompat.Same(shot.Player, mainBridge))
-                return true;
-
-            var history = shot.PositionHistory;
-            if (history != null && history.Count > 0)
+            try
             {
-                var head = GetHeadPosition(main);
-                if ((history[0] - head).sqrMagnitude <= 2.25f)
-                {
-                    var direction = shot.Direction;
-                    var forward = main.Transform.forward;
-                    if (direction.sqrMagnitude > 0.01f &&
-                        Vector3.Dot(direction.normalized, forward) > 0.6f)
-                        return true;
-                }
+                Plugin.Dbg($"shield shot owner={owner} shooter={shot.PlayerRaidId} self={Raid.MainPlayer.RaidId} " +
+                           $"weapon={shot.Weapon?.TemplateId} ammo={shot.Ammo?.TemplateId}");
             }
+            catch { /* Optional metadata must never affect the collision result. */ }
         }
-        catch
-        {
-        }
-
-        return false;
+        return owner;
     }
 
-    private static Vector3 GetHeadPosition(Player player)
-    {
-        var bones = player.PlayerBones;
-        return bones != null
-            ? bones.Head.position
-            : player.Transform.position + Vector3.up * 1.6f;
-    }
-
-    private IObserverToPlayerBridge? ResolveMainBridge(Player main)
-    {
-        if (!_bridgeResolved)
-        {
-            var world = Raid.World;
-            if (world != null)
-            {
-                try
-                {
-                    _mainBridge = world.GetEverExistedBridgeByRaidID(main.RaidId);
-                }
-                catch
-                {
-                }
-
-                _bridgeResolved = true;
-            }
-        }
-
-        return _mainBridge;
-    }
-
-    internal bool IsOwnerShooter(IObserverToPlayerBridge? shooter)
-    {
-        var main = Raid.MainPlayer;
-        if (main == null || shooter == null)
-            return false;
-
-        try
-        {
-            var mainBridge = ResolveMainBridge(main);
-            return mainBridge != null && Il2CppCompat.Same(shooter, mainBridge);
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    internal bool IsOwnerShooter(IObserverToPlayerBridge? shooter) =>
+        ShieldOwner.FromBridge(Raid.World, Raid.MainPlayer, shooter) == true;
 }

@@ -28,7 +28,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.rz99.combat-augmentation-system";
     public const string PluginName = "Combat Augmentation System";
-    public const string PluginVersion = "2.0.2";
+    public const string PluginVersion = "2.3.4";
 
     internal static Plugin Instance = null!;
     internal new static ManualLogSource Log = null!;
@@ -80,6 +80,24 @@ public sealed class Plugin : BasePlugin
             Log.LogError($"[CAS] Failed to enable shield patches: {ex}");
         }
 
+        try
+        {
+            new ShieldGrenadePatch().Enable();
+        }
+        catch (Exception ex)
+        {
+            Log.LogWarning($"[CAS] Grenade shield hook unavailable: {ex.Message}");
+        }
+
+        try
+        {
+            new SequenceSubtitlePatch().Enable();
+        }
+        catch (Exception ex)
+        {
+            Log.LogWarning($"[CAS] Sequence subtitle hook unavailable: {ex.Message}");
+        }
+
         AddComponent<PluginHost>();
     }
 
@@ -106,19 +124,7 @@ public sealed class PluginHost : MonoBehaviour
     {
         try
         {
-            if (RaidManager.Instance != null)
-                return;
-            if (!Singleton<GameWorld>.Instantiated)
-                return;
-
-            var world = Singleton<GameWorld>.Instance;
-            if (world == null || world.gameObject == null)
-                return;
-            if (world.gameObject.GetComponent<RaidManager>() != null)
-                return;
-
-            world.gameObject.AddComponent<RaidManager>();
-            Plugin.Log.LogInfo("[CAS] RaidManager attached (poll fallback)");
+            RaidManager.SyncWorld(Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null);
         }
         catch
         {

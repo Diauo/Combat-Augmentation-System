@@ -25,6 +25,7 @@ public sealed class ScanSkill : SkillBase
     private static int _occlusionMask = -1;
 
     private readonly ScanOutlineService _outline;
+    private readonly LootScanner _loot;
     private readonly List<ScannedTarget> _targets = new();
     private readonly List<ScannedTarget> _fresh = new();
     private readonly List<ScannedTarget> _candidates = new();
@@ -43,10 +44,11 @@ public sealed class ScanSkill : SkillBase
             "SCN",
             "战术扫描",
             "SCANNER",
-            "框选识别敌方目标，按类型描边，灰白斜线标出遮挡部位",
-            "Lock hostiles in frame with tactical outline & occluded hatching")
+            "同步扫描人形与物品，优先识别高价值物品",
+            "Scan hostiles and loot in parallel, valuables first")
     {
         _outline = outline;
+        _loot = new LootScanner((cam, point) => IsOccluded(raid.MainPlayer, null, cam, point));
     }
 
     protected override float EnergyCostValue => 0f;
@@ -61,6 +63,8 @@ public sealed class ScanSkill : SkillBase
         : Loc.T("就绪", "READY");
 
     public IReadOnlyList<ScannedTarget> Targets => _targets;
+    internal IReadOnlyList<LootMark> LootMarks => _loot.Marks;
+    internal LootProgress? LootProgress => _loot.Progress;
 
     internal int MarkedCount
     {
@@ -187,6 +191,8 @@ public sealed class ScanSkill : SkillBase
         UpdateScanning(now, deltaTime);
         UpdateMarks(deltaTime);
         SyncOutlineTargets();
+        // Never gate the secondary lane on player counts, or let it consume a human slot.
+        _loot.Tick(Raid.World, now, deltaTime, _tanHalfX, _tanHalfY);
     }
 
     protected override void OnEndActive()
@@ -311,13 +317,14 @@ public sealed class ScanSkill : SkillBase
         target.Required = time;
     }
 
-    /// <summary>视线遮挡判定：相机 → 目标头部的射线是否被地形/实体几何挡住（窗户/围栏等透明层不遮挡）。</summary>
-    private static bool IsOccluded(Player self, Player target, Camera cam, Vector3 head)
+    /// <summary>主线程共用的遮挡检测：人形测头部，物品测其世界坐标。</summary>
+    private static bool IsOccluded(Player self, Player? target, Camera cam, Vector3 point)
     {
         var origin = cam.transform.position;
-        var delta = head - origin;
+        var delta = point - origin;
         float length = delta.magnitude;
-        if (length < 1.5f)
+        bool isLoot = target == null;
+        if (length < (isLoot ? 0.1f : 1.5f))
             return false;
 
         if (_occlusionMask == -1)
@@ -328,7 +335,7 @@ public sealed class ScanSkill : SkillBase
 
         _occlusionBuffer ??= new Il2CppStructArray<RaycastHit>(16);
 
-        float castLength = length - 0.4f;
+        float castLength = length - (isLoot ? 0.05f : 0.4f);
         int count = Physics.RaycastNonAlloc(
             origin, delta / length, _occlusionBuffer, castLength, _occlusionMask, QueryTriggerInteraction.Ignore);
 
@@ -338,7 +345,7 @@ public sealed class ScanSkill : SkillBase
             if (collider == null)
                 continue;
 
-            if (IsOwn(self, collider) || IsOwn(target, collider))
+            if (IsOwn(self, collider) || (target != null && IsOwn(target, collider)))
                 continue;
 
             return true;
@@ -539,6 +546,7 @@ public sealed class ScanSkill : SkillBase
 
     private void ClearAll()
     {
+        _loot.Clear();
         _outline.Clear();
         _targets.Clear();
     }
